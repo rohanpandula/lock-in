@@ -62,6 +62,8 @@ LOCKIN_HOST=127.0.0.1 node --env-file=.env server.js
 
 Open [localhost:8787](http://localhost:8787/) for practice. To pair with this local server, run `node --env-file=.env src/pairing.js` in another terminal from the checkout and enter the eight digits on localhost. Use the QR code only after configuring your own HTTPS address.
 
-Lock In is an independent project with no affiliation with Tonal. It uses an unofficial API and depends on the movements Tonal returns. Oura and Withings are optional through Home Assistant. Recovery suggestions are training estimates. The [TestFlight page](https://lockin.roflix.club/testflight.html) shows iPhone and iPad beta availability. You can try a workout and keep a log on your device without pairing.
+Lock In is an independent project with no affiliation with Tonal. It uses an unofficial API and depends on the movements Tonal returns. Oura and Withings are optional through Home Assistant. Recovery suggestions are training estimates.
+
+**[View the TestFlight invite ↗](https://testflight.apple.com/join/2epU153k)** for iPhone and iPad. Public testing starts after Apple approves a build. If the beta is closed, [practice on the web](https://lockin.roflix.club/) and keep a local log without pairing.
 
 [Setup & privacy](SETUP.md#pairing-and-privacy) · [Docker & Unraid](SETUP.md#start-the-server) · [Integrations](SETUP.md#integrations) · [Read-only API](API.md) · [Development & tests](SETUP.md#development) · [Design](DESIGN.md)

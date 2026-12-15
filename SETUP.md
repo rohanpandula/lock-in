@@ -90,7 +90,7 @@ Switching off sharing stops uploads from this device. **Remove shared zone data*
 
 ### TestFlight for iPhone and iPad
 
-The [beta page](https://lockin.roflix.club/testflight.html) has the current invitation status and a link to Apple’s TestFlight app. You can practice and start a device-only log without pairing. A TestFlight invitation only installs the app. To sync a separate log, ask the server owner for an invitation created with **Invite someone**. See [Privacy and feedback](https://lockin.roflix.club/privacy.html).
+The [beta page](https://lockin.roflix.club/testflight.html) links to the public invitation and Apple’s TestFlight app. Apple shows current availability when you open the invitation. You can practice and start a device-only log without pairing. A TestFlight invitation only installs the app. To sync a separate log, ask the server owner for an invitation created with **Invite someone**. See [Privacy and feedback](https://lockin.roflix.club/privacy.html).
 
 For external releases, use a new build number and [TestFlightExternal.plist](ios/TestFlightExternal.plist). Pass `LAN_HOST=` and `LAN_CERT_SHA256=` to the archive command so a private configuration in `Local.xcconfig` stays on your network. Check the archived app’s Info.plist for empty `LANHost` and `LANPin` values and confirm `WANHost` points to your public server before exporting. Assign the processed build to the external group and [submit for TestFlight review](https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers/).
 
