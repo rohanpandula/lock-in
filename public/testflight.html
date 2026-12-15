@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101013">
+<meta name="description" content="Try Lock In on iPhone or iPad with TestFlight. Practice two sets, use the rest timer and keep a strength training log on your device.">
+<meta property="og:title" content="Lock In for iPhone and iPad">
+<meta property="og:image" content="https://lockin.roflix.club/first-workout.png">
+<title>Lock In for iPhone and iPad · TestFlight</title>
+<style>
+@font-face{font-family:Geist;src:url(geist.woff2) format("woff2");font-weight:100 900;font-display:swap}
+*{box-sizing:border-box}
+:root{color-scheme:dark;--lime:#d4f65f;--line:#323337;--muted:#bfc2ca}
+body{margin:0;background:#101013;color:#fafaf8;font:17px/1.5 Geist,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+body>header,main,footer{width:min(1060px,90%);margin:auto}
+body>header,footer,.links,.brand{display:flex;align-items:center}
+body>header,footer{padding:22px 0;justify-content:space-between;gap:12px}
+body>header{border-bottom:1px solid var(--line)}
+.brand{gap:10px;font-size:23px;font-weight:720;letter-spacing:-.05em;text-decoration:none;color:inherit}
+svg{width:29px;color:var(--lime)}
+a{color:var(--muted);text-underline-offset:.26em;font-size:15px}
+a:hover{color:white}
+a:focus-visible{outline:2px solid var(--lime);outline-offset:5px}
+main{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(270px,1fr);gap:clamp(32px,6vw,92px);align-items:center;padding-block:clamp(40px,6vh,80px)}
+h1{font-size:clamp(45px,6.1vw,79px);font-weight:640;letter-spacing:-.065em;line-height:1.01;margin:16px 0 24px;text-wrap:balance}
+p{margin:0;max-width:45ch;color:var(--muted)}
+.tag{color:var(--lime);font:600 13px/1.4 ui-monospace,Menlo,monospace;text-transform:uppercase;letter-spacing:.075em}
+.intro{font-size:clamp(18px,1.7vw,21px);line-height:1.48;letter-spacing:-.015em}
+.links{flex-wrap:wrap;gap:12px 22px;margin:32px 0 16px}
+.primary,.primary:hover{display:inline-block;padding:14px 23px;background:var(--lime);color:#101013;text-decoration:none;border-radius:14px;font-weight:650;font-size:17px;letter-spacing:-.02em}
+.primary:hover{background:#e3ff88}
+.status{font-size:15px;max-width:52ch}
+strong{color:#fafaf8;font-weight:560}
+aside{margin-top:32px;border-top:1px solid var(--line);padding-top:22px;font-size:15px}
+h2{font-size:18px;letter-spacing:-.025em;font-weight:580;margin:0 0 6px}
+aside p{max-width:56ch}
+figure{margin:0;display:flex;justify-content:center;background:radial-gradient(ellipse,rgba(190,227,83,.11),transparent 72%)}
+img{display:block;height:auto;width:min(100%,310px);border:1px solid #48484c;border-radius:30px;box-shadow:0 0 0 5px #1b1c1e,0 0 0 6px #363639,0 20px 54px #0007}
+footer{flex-wrap:wrap;justify-content:start;border-top:1px solid var(--line);gap:8px 24px}
+footer a{padding-block:8px}
+footer a:last-child{margin-left:auto}
+@media(max-width:740px){
+  body>header,main,footer{width:min(92%,500px);padding-inline:5px}
+  body>header{padding-block:16px}
+  main{display:block;padding-block:36px 44px}
+  h1{font-size:clamp(42px,11vw,58px);margin-block:12px 18px}
+  .links{margin-top:24px;gap:16px}
+  figure{margin-top:40px}
+  img{width:min(93%,300px)}
+  footer{gap:6px 18px}
+  footer a:last-child{margin-left:0}
+  a{font-size:14px}
+}
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/"><svg aria-hidden="true" viewBox="0 0 32 24" fill="currentColor"><rect x="0" y="6" width="4" height="12" rx="2"/><rect x="5" y="3" width="5" height="18" rx="2.5"/><rect x="11" y="10" width="10" height="4" rx="1"/><rect x="22" y="3" width="5" height="18" rx="2.5"/><rect x="28" y="6" width="4" height="12" rx="2"/></svg>Lock In</a>
+  <a href="how-it-works.html">How it works</a>
+</header>
+<main>
+  <section>
+    <p class="tag">TestFlight beta · iPhone &amp; iPad</p>
+    <h1>Start with<br>two sets.</h1>
+    <p class="intro">Choose a workout that fits 20, 45 or 60 minutes. Log your reps and follow the rest timer from your Lock Screen or Apple Watch.</p>
+    <div class="links">
+      <a class="primary" href="/">Try on the web</a>
+      <a href="https://apps.apple.com/app/testflight/id899247664">Get TestFlight ↗</a>
+    </div>
+    <p class="status"><strong>Public invitations aren’t open yet.</strong> Check back here for the invite link. If you already have an invitation, open it on your iPhone or iPad and tap Install in TestFlight.</p>
+    <aside>
+      <h2>Do I need a pairing code?</h2>
+      <p>No. Choose <strong>Try a sample set</strong> to practice without equipment, then <strong>Start a device-only log</strong> to save your workouts. Syncing with a private server takes a separate invitation.</p>
+    </aside>
+  </section>
+  <figure><img src="first-workout.png" alt="Lock In’s first workout screen with 20 minutes selected, a neutral grip deadlift and an incline chest press." width="750" height="1451"></figure>
+</main>
+<footer>
+  <a href="privacy.html">Privacy &amp; feedback</a>
+  <a href="https://github.com/rohanpandula/lock-in">GitHub ↗</a>
+  <a href="/">Open Lock In on the web ↗</a>
+</footer>
+</body>
+</html>

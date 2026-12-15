@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101013">
+<meta name="description" content="Where Lock In keeps your workouts, what pairing shares, and how to remove your data.">
+<title>Privacy in Lock In</title>
+<style>
+@font-face{font-family:Geist;src:url(geist.woff2) format("woff2");font-weight:100 900;font-display:swap}
+*{box-sizing:border-box}
+:root{color-scheme:dark;--lime:#d4f65f;--line:#323337;--muted:#bfc2ca}
+body{margin:0;background:#101013;color:#fafaf8;font:17px/1.5 Geist,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:800px;margin:auto;padding:clamp(32px,6vw,80px) 24px 32px}
+h1{margin:0;font-size:clamp(32px,4.4vw,52px);line-height:1.07;font-weight:640;letter-spacing:-.055em}
+h2{margin:0 0 10px;font-size:1.17em;line-height:1.3;letter-spacing:-.025em;font-weight:550}
+time{display:block;margin:10px 0 24px;color:var(--muted);font-size:15px}
+section,nav{border-top:1px solid var(--line);padding:22px 0}
+p{margin:0;max-width:66ch;color:var(--muted)}
+p+p{margin-top:12px}
+header p{margin-bottom:28px;color:inherit;font-size:1.1em;letter-spacing:-.015em}
+strong{color:#fafaf8;font-weight:550}
+a{color:var(--lime);text-underline-offset:4px}
+a:focus-visible{outline:2px solid var(--lime);outline-offset:4px}
+nav{display:flex;align-items:center;flex-wrap:wrap;gap:4px 20px;padding:14px 0 18px}
+nav a{padding:10px 0;font-size:15px}
+nav a:first-child{margin-right:auto}
+nav a+a{color:var(--muted)}
+@media(max-width:760px){main{padding-inline:clamp(16px,5vw,26px)}nav{column-gap:16px}nav a{font-size:14px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Privacy in Lock In</h1>
+  <time datetime="2026-12-15">Updated December 15, 2026</time>
+  <p>You can train without an account. Your local log stays on your device, even if you later pair a separate log.</p>
+</header>
+<section>
+  <h2>On your device</h2>
+  <p>Sample sets stay out of your history. Your browser stores local workouts, drafts and preferences. On iPhone, a protected file excluded from backups holds your log. Clear site data or delete the app to erase it.</p>
+</section>
+<section>
+  <h2>When you pair</h2>
+  <p>To sync your log and suggest workouts, the server stores your profile, device label, preferences, drafts, workouts, notes and optional shot entries. Pairing uses iPhone Keychain or a browser cookie. Access expires after 180 days.</p>
+  <p><strong>Every paired device can read and edit its log.</strong> Server administrators can access all logs. Keep your code private. Widgets and Live Activities can show workout details on your Lock Screen.</p>
+</section>
+<section>
+  <h2>Apple Health and Apple Watch</h2>
+  <p>With permission, your Watch shows live pulse. Choose <strong>Save to Health</strong> per workout. Individual readings stay on your devices.</p>
+  <p>Optional zone sharing reads workouts and heart rate to estimate training load. Your server keeps up to 28 days of daily minutes in five heart rate zones.</p>
+  <p>Turn off sharing on all devices, then use <strong>Setup → Apple Health → Remove shared zone data</strong>. Your Apple Health records stay intact. Revoke permissions in Health.</p>
+</section>
+<section>
+  <h2>Optional connections</h2>
+  <p>The server verifies your sign-in with <strong>Tonal</strong>, discards the password and stores session tokens without additional encryption in its database. An unofficial integration imports completed workouts and sends templates you approve.</p>
+  <p>Only the owner’s log uses <strong>Home Assistant</strong> to adjust training based on Oura and Withings sleep, recovery and weight readings.</p>
+</section>
+<section>
+  <h2>Removing your data</h2>
+  <p>Delete workouts in <strong>History</strong> and shots in <strong>Body</strong>. Imported workouts can return on the next Tonal sync. Revoke access in <strong>Setup → Paired devices</strong>.</p>
+  <p>Paired logs have no automatic expiry and remain after you disconnect or delete the app. Ask the server owner who invited you about backups, full profile deletion or removing your Tonal connection.</p>
+</section>
+<section>
+  <h2>Site traffic and beta feedback</h2>
+  <p>Lock In has no ads or analytics SDKs. <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare</a> processes site requests, including IP addresses. The server logs errors and sync failures.</p>
+  <p><a href="https://www.apple.com/legal/privacy/data/en/test-flight/">TestFlight</a> automatically shares crash logs and usage data with the developer. For support or privacy questions, use <strong>TestFlight → Lock In → Send Beta Feedback</strong>. Apple shares your comments and screenshots. Omit health details, passwords and pairing codes.</p>
+</section>
+<nav aria-label="Links"><a href="testflight.html">Back to the iPhone beta</a><a href="how-it-works.html">How it works</a><a href="/">Open Lock In ↗</a></nav>
+</main>
+</body>
+</html>

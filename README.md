@@ -2,7 +2,7 @@
 
 **Lock In builds your next strength workout from your last few sessions, last night’s sleep and the time you have today.** It brings your Tonal history and Oura trends into the same decision. Open the app and you’ll see which muscles to train, what weight to try and why.
 
-**[Try two sample sets →](https://lockin.roflix.club/)** &nbsp; · &nbsp; [Training rules](WORKOUT_LOGIC.md) &nbsp; · &nbsp; [Run your own server](SETUP.md) &nbsp; · &nbsp; [iPhone & Watch](SETUP.md#iphone-iphone-duo-and-ipad)
+**[Try two sample sets →](https://lockin.roflix.club/)** &nbsp; · &nbsp; **[TestFlight beta](https://lockin.roflix.club/testflight.html)** &nbsp; · &nbsp; [Training rules](WORKOUT_LOGIC.md) &nbsp; · &nbsp; [Run your own server](SETUP.md) &nbsp; · &nbsp; [iPhone & Watch](SETUP.md#iphone-iphone-duo-and-ipad)
 
 - **Short on time?** Switch from 60 to 20 minutes. Lock In picks two main lifts from different muscle families when available, pairs them and adds core work.
 - **Rough night?** Compare today’s Oura readings with up to 28 nights of your own history. Recent lifting volume also counts. See the reason for an easier session and change it if you want.
@@ -36,7 +36,7 @@ An easy day leaves your working-weight progression alone. Take more than four we
 
 ## Try a workout before you connect anything
 
-1. Open [Lock In on the web](https://lockin.roflix.club/) or the [iPhone beta](SETUP.md#internal-testflight). On a new device, choose **20 min → Try a sample set**. [Preview the first screen](docs/ios/first-workout.png).
+1. Open [Lock In on the web](https://lockin.roflix.club/) or the [iPhone beta](https://lockin.roflix.club/testflight.html). On a new device, choose **20 min → Try a sample set**. [Preview the first screen](docs/ios/first-workout.png).
 2. Change a rep count, log both moves and edit either set during the rest timer. Practice leaves your history untouched.
 3. Choose where to keep real workouts. Set a goal, experience level, usual duration and equipment. You can train with a bench, without one or with bodyweight alone.
 
@@ -62,6 +62,6 @@ LOCKIN_HOST=127.0.0.1 node --env-file=.env server.js
 
 Open [localhost:8787](http://localhost:8787/) for practice. To pair with this local server, run `node --env-file=.env src/pairing.js` in another terminal from the checkout and enter the eight digits on localhost. Use the QR code only after configuring your own HTTPS address.
 
-Tonal support uses an unofficial API and depends on the movements Tonal returns. Oura and Withings are optional through Home Assistant. Recovery suggestions are training estimates. The iPhone beta is distributed privately through TestFlight.
+Lock In is an independent project with no affiliation with Tonal. It uses an unofficial API and depends on the movements Tonal returns. Oura and Withings are optional through Home Assistant. Recovery suggestions are training estimates. The [TestFlight page](https://lockin.roflix.club/testflight.html) shows iPhone and iPad beta availability. You can try a workout and keep a log on your device without pairing.
 
 [Setup & privacy](SETUP.md#pairing-and-privacy) · [Docker & Unraid](SETUP.md#start-the-server) · [Integrations](SETUP.md#integrations) · [Read-only API](API.md) · [Development & tests](SETUP.md#development) · [Design](DESIGN.md)

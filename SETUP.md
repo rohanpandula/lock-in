@@ -88,9 +88,15 @@ Switching off sharing stops uploads from this device. **Remove shared zone data*
 - **Setup → Training alerts** offers a local Sunday reminder at 6 PM and audible rest alarms on iOS 26 and later. These start off. Rest alarms can sound in Silent mode and Focus, so use **Skip rest** to cancel an active one.
 - Add **Lock In** through the Home Screen or Lock Screen widget picker. It shows the last synced plan, weekly progress and available readiness. The widget expires at midnight. iOS chooses background refresh times. Open the app to refresh immediately.
 
+### TestFlight for iPhone and iPad
+
+The [beta page](https://lockin.roflix.club/testflight.html) has the current invitation status and a link to Apple’s TestFlight app. You can practice and start a device-only log without pairing. A TestFlight invitation only installs the app. To sync a separate log, ask the server owner for an invitation created with **Invite someone**. See [Privacy and feedback](https://lockin.roflix.club/privacy.html).
+
+For external releases, use a new build number and [TestFlightExternal.plist](ios/TestFlightExternal.plist). Pass `LAN_HOST=` and `LAN_CERT_SHA256=` to the archive command so a private configuration in `Local.xcconfig` stays on your network. Check the archived app’s Info.plist for empty `LANHost` and `LANPin` values and confirm `WANHost` points to your public server before exporting. Assign the processed build to the external group and [submit for TestFlight review](https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers/).
+
 ### Internal TestFlight
 
-The private beta is **Lock In – Strength & Recovery** in TestFlight. The installed app appears as **Lock In**. Open the invitation on your iPhone with the invited Apple Account, install the build and use the practice or pairing screen. If automatic Watch installation is off, open the Watch app on iPhone and install Lock In from Available Apps.
+The beta is **Lock In – Strength & Recovery** in TestFlight. The installed app appears as **Lock In**. Open the invitation on your iPhone with the invited Apple Account, install the build and use the practice or pairing screen. If automatic Watch installation is off, open the Watch app on iPhone and install Lock In from Available Apps.
 
 For the next internal build, increase the project build number, archive the **LockIn** scheme for a generic iOS device, and choose **TestFlight Internal Only** in Xcode Organizer. For command-line uploads, use [TestFlightInternal.plist](ios/TestFlightInternal.plist) with `xcodebuild -exportArchive` and automatic signing. Use `PATH=/usr/bin:/bin:/usr/sbin:/sbin` for that command so both ends of Xcode’s archive copy use Apple’s rsync. Internal builds cannot be promoted to public distribution. Manage internal access separately in [App Store Connect](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/).
 
