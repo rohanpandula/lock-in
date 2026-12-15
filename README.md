@@ -2,7 +2,7 @@
 
 **Lock In builds your next strength workout from your last few sessions, last night’s sleep and the time you have today.** It brings your Tonal history and Oura trends into the same decision. Open the app and you’ll see which muscles to train, what weight to try and why.
 
-**[Try two sample sets →](https://lockin.roflix.club/)** &nbsp; · &nbsp; [Explore the data flow](https://lockin.roflix.club/how-it-works.html) &nbsp; · &nbsp; [Run your own server](SETUP.md) &nbsp; · &nbsp; [iPhone & Watch](SETUP.md#iphone-iphone-duo-and-ipad)
+**[Try two sample sets →](https://lockin.roflix.club/)** &nbsp; · &nbsp; [Training rules](WORKOUT_LOGIC.md) &nbsp; · &nbsp; [Run your own server](SETUP.md) &nbsp; · &nbsp; [iPhone & Watch](SETUP.md#iphone-iphone-duo-and-ipad)
 
 - **Short on time?** Switch from 60 to 20 minutes. Lock In picks two main lifts from different muscle families when available, pairs them and adds core work.
 - **Rough night?** Compare today’s Oura readings with up to 28 nights of your own history. Recent lifting volume also counts. See the reason for an easier session and change it if you want.
@@ -13,11 +13,7 @@
 
 [![Oura, Withings, Apple Health and your training history shape a plan. After you approve a workout, Tonal receives the template. Completed sets return to your log on sync.](public/how-it-works.png)](https://lockin.roflix.club/how-it-works.html)
 
-**You decide when to send.** Lock In checks every exercise against the Tonal library, including available Custom Moves. The reviewed template includes blocks, reps, warm-up percentages and supported modes. Aero intervals carry duration and resistance. Open the saved workout on your trainer to start.
-
-**What stays private?** The workout export leaves out health readings, notes and suggested lifting weights in pounds. Optional Apple Health sharing sends daily zone totals to your paired server. Live Apple Watch pulse stays on your devices.
-
-[Explore the phone-friendly diagram](https://lockin.roflix.club/how-it-works.html) · [Download PNG](public/how-it-works.png) · [Editable SVG](docs/how-it-works.svg) · [Training rules](WORKOUT_LOGIC.md)
+[See what gets shared with Tonal →](https://lockin.roflix.club/how-it-works.html)
 
 ## What changes next time?
 

@@ -4,133 +4,79 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#101013">
-<meta name="description" content="See what shapes a Lock In workout, what goes to Tonal and which results come back after you train.">
-<meta property="og:title" content="Lock In · From sleep to your next set">
+<meta name="description" content="See which data shapes a Lock In workout, what you send to Tonal and what syncs back.">
+<meta property="og:title" content="How Lock In works with Tonal">
 <meta property="og:image" content="https://lockin.roflix.club/how-it-works.png">
 <title>How Lock In works with Tonal</title>
 <style>
 @font-face{font-family:Geist;src:url(geist.woff2) format("woff2");font-weight:100 900;font-display:swap}
 *{box-sizing:border-box}
-:root{color-scheme:dark;--lime:#d4f65f;--cyan:#83ddf7;--line:#383a40;--muted:#c1c2ca}
-body{margin:0;background:#101013;color:#fafaf8;font:17px/1.48 Geist,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-main{max-width:1380px;margin:auto}
-img{display:block;width:100%;height:auto}
-nav{display:flex;align-items:center;flex-wrap:wrap;gap:4px 26px;border-top:1px solid var(--line);margin:0 3.25%;padding:14px 0 32px}
-a{color:var(--lime);text-underline-offset:4px}
-a:focus-visible,summary:focus-visible{outline:2px solid var(--lime);outline-offset:4px}
-nav a{padding:10px 0;font-size:16px;font-weight:550}
-nav a:last-child{margin-left:auto;color:white}
-h1,h2,p{margin:0}
-.mobile{display:none}
-.explore{margin:0 3.25%;padding:28px 0 36px;border-top:1px solid var(--line)}
-h2{font-weight:620;letter-spacing:-.04em;line-height:1.1;font-size:clamp(27px,3.2vw,38px)}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:0 52px;margin-top:19px}
-details{align-self:start;min-width:0;border-top:1px solid var(--line)}
-summary{display:flex;align-items:center;justify-content:space-between;gap:16px;cursor:pointer;list-style:none;padding:18px 0;line-height:1.3;font-weight:590;font-size:1.12em;letter-spacing:-.025em}
+:root{color-scheme:dark;--lime:#d4f65f;--line:#323337;--muted:#bfc2ca}
+body{margin:0;background:#101013;color:#fafaf8;font:17px/1.5 Geist,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:1190px;margin:auto;padding:clamp(32px,6vw,80px) 24px 32px}
+h1{margin:0;text-align:center;font-size:clamp(30px,4.4vw,52px);line-height:1.07;font-weight:640;letter-spacing:-.055em;text-wrap:balance}
+picture{display:block;margin:clamp(14px,2.6vw,34px) auto clamp(22px,4vw,50px)}
+img{display:block;width:100%;height:auto;aspect-ratio:1600/528}
+section,nav{max-width:800px;margin:auto}
+details{border-top:1px solid var(--line)}
+summary{display:flex;align-items:center;justify-content:space-between;gap:16px;cursor:pointer;list-style:none;padding:20px 0;line-height:1.3;font-weight:550;font-size:1.17em;letter-spacing:-.025em}
 summary::-webkit-details-marker{display:none}
-summary::after{content:"+";font:25px/1.2 Menlo,monospace;color:var(--lime)}
+summary::after{content:"+";color:var(--lime);font:24px/1 ui-monospace,Menlo,monospace}
 details[open]>summary::after{content:"−"}
-details p{color:var(--muted);padding:0 12px 21px 0;max-width:62ch}
-@media (max-width:980px){
-  .wide{display:none}
-  .mobile{display:block}
-  main{max-width:620px;padding:0 clamp(18px,5vw,32px)}
-  header{display:flex;align-items:center;gap:10px;font-size:23px;font-weight:680;letter-spacing:-.05em;padding:24px 0 20px}
-  header svg{width:30px;height:26px}
-  .tag{font:600 12px/1.3 ui-monospace,Menlo,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
-  header .tag{margin-left:auto;font-size:11px}
-  h1{font-size:clamp(40px,10.5vw,62px);font-weight:670;line-height:1.02;letter-spacing:-.06em;padding-bottom:19px}
-  h1 span,h2 .tag,.send{color:var(--lime)}
-  .lead{color:var(--muted);margin-bottom:24px}
-  .step{padding:25px 0 26px;border-top:1px solid var(--line)}
-  .step h2{display:flex;align-items:center;gap:13px;margin-bottom:20px}
-  .step h2 .tag{font-size:16px}
-  .step p{color:var(--muted);margin-top:5px}
-  .step ul{padding:0;margin:0;list-style:none}
-  .step li{display:flex;gap:15px;align-items:start;padding:13px 0 14px}
-  .step li svg{flex:none;width:32px;height:32px;margin-top:5px}
-  .step li p{font-size:16px}
-  .step b{font-size:19px;font-weight:630;letter-spacing:-.03em}
-  .step .via{border-top:1px solid var(--line);margin:10px 0 0;padding-top:18px;color:var(--muted)}
-  .step .more{border-top:1px solid var(--line);padding-top:10px}
-  .art{background-image:url(how-it-works.png);background-repeat:no-repeat;margin:16px auto;max-width:430px}
-  /* Show the two illustrations from the same versioned poster. */
-  .plan{aspect-ratio:480/738;background-size:345.833333% auto;background-position:51.18644% 49.12587%}
-  .machine{aspect-ratio:470/336;background-size:353.19149% auto;background-position:96.63866% 27.8234%}
-  .sync{color:var(--cyan)}
-  .step h3{margin:22px 0 8px;font-size:23px;letter-spacing:-.04em;line-height:1.2}
-  .explore{margin:0;padding:26px 0 12px}
-  .grid{display:block;margin-top:18px}
-  nav{margin:0;gap:0 19px}
-  nav a:last-child{margin-left:0}
+p,dl{color:var(--muted);margin:0;max-width:64ch;padding:0 16px 20px 0}
+dt{color:#fff;font-weight:600}
+dd{margin:3px 0 16px}
+dd:last-child{margin-bottom:0}
+nav{display:flex;align-items:center;flex-wrap:wrap;gap:4px 20px;border-top:1px solid var(--line);padding:14px 0 18px}
+a{color:var(--muted);text-underline-offset:4px;padding:10px 0;font-size:15px}
+a:first-child{color:var(--lime);margin-right:auto}
+a:focus-visible,summary:focus-visible{outline:2px solid var(--lime);outline-offset:4px}
+@media (max-width:760px){
+  main{max-width:560px;padding-inline:clamp(16px,5vw,26px)}
+  picture{margin-inline:-8px}
+  img{aspect-ratio:800/672}
+  summary{font-size:18px;padding-block:18px}
+  nav{column-gap:16px}
+  a{font-size:14px}
 }
 </style>
 </head>
 <body>
 <main>
-<div class="wide">
-<img src="how-it-works.png" width="2490" height="1965" alt="Your equipment, schedule, Oura readings, Withings data, Apple Health zone minutes and training log shape a suggested workout. You review a template before sending it to Tonal. Completed sets return on sync. Health data stays out of the export.">
-</div>
-<div class="mobile">
-<header><svg viewBox="0 0 36 28" aria-hidden="true"><rect x="2" y="2" width="7" height="24" rx="2" fill="none" stroke="#d4f65f" stroke-width="3"/><path d="M14 6h5v16h-5zM19 13h9v2h-9z" fill="#d4f65f"/><rect x="27" y="9" width="6" height="10" rx="1" stroke="#d4f65f" stroke-width="2.5" fill="none"/></svg> Lock In <span class="tag">Paired mode</span></header>
-<h1>From sleep to<br><span>your next set.</span></h1>
-<p class="lead">See what shapes your plan and what you share when you send a workout to Tonal.</p>
-<section class="step">
-<h2><span class="tag">01</span> What goes in</h2>
-<ul>
-<li><svg viewBox="-1 -1 46 46" aria-hidden="true">
-<path d="M3 9H16M24 9H41M3 22H28M36 22H41M3 35H9M17 35H41" fill="none" stroke="#d4f65f" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" />
-<circle cx="20" cy="9" r="4.2" stroke="#d4f65f" stroke-width="2.6" fill="#101013"/>
-<circle cx="32" cy="22" r="4.2" stroke="#d4f65f" stroke-width="2.6" fill="#101013"/>
-<circle cx="13" cy="35" r="4.2" stroke="#d4f65f" stroke-width="2.6" fill="#101013"/></svg><div><b>Your choices</b><p>Set your goal, experience and equipment. Pick 20, 45 or 60 minutes and swap individual exercises.</p></div></li>
-</ul>
-<div class="via tag">Via Home Assistant</div>
-<ul>
-<li><svg viewBox="-1 -1 46 46" aria-hidden="true">
-<g transform="rotate(-32 22 22)"><ellipse cx="22" cy="22" rx="20" ry="16" stroke="#d4f65f" stroke-width="3" fill="none"/><ellipse cx="22" cy="25" rx="16.6" ry="12.6" stroke="#d4f65f" stroke-width="2.4" fill="none"/></g>
-<circle cx="16" cy="34" r="2.4" stroke="none" stroke-width="2" fill="#d4f65f"/>
-<circle cx="24" cy="32" r="2.4" stroke="none" stroke-width="2" fill="#d4f65f"/></svg><div><b>Oura Ring</b><p>Compare readiness, sleep score, sleep duration and nightly heart rate variability with up to 28 prior nights.</p></div></li>
-<li><svg viewBox="-1 -1 46 46" aria-hidden="true">
-<path d="M3 12V38M3 30H42V38M4 20H14Q19 20 19 26V30M20 19H36Q42 19 42 26V30M26 2A9 9 0 1 0 38 13Q27 15 26 2Z" fill="none" stroke="#d4f65f" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" /></svg><div><b>Withings Sleep</b><p>When Oura readiness, sleep score and duration are all missing, Withings can fill in with a sleep score and time in sleep stages.</p></div></li>
-<li><svg viewBox="-1 -1 46 46" aria-hidden="true">
-<rect x="4" y="4" width="36" height="36" rx="9" fill="none" stroke="#d4f65f" stroke-width="2.7"/>
-<path d="M11 15 Q22 6 33 15L29 22H15ZM22 22L25 15" fill="none" stroke="#d4f65f" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" /></svg><div><b>Withings scale</b><p>A rapid drop in weekly weight can lower the suggested effort. Body fat and muscle mass appear in Body.</p></div></li>
-</ul>
-<ul class="more">
-<li><svg viewBox="-1 -1 46 46" aria-hidden="true">
-<path d="M22 39L6 23C-5 9 11 -2 22 10C33 -2 49 9 38 23ZM3 22H14L18 15L23 29L27 21H39" fill="none" stroke="#d4f65f" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" /></svg><div><b>Apple Health</b><p>With your permission, daily minutes in heart rate zones help estimate training load.</p></div></li>
-<li><svg viewBox="-1 -1 46 46" aria-hidden="true">
-<rect x="7" y="6" width="31" height="35" rx="5" fill="none" stroke="#83ddf7" stroke-width="2.6"/>
-<rect x="16" y="2" width="13" height="8" rx="3" fill="#101013" stroke="#83ddf7" stroke-width="2.5"/>
-<path d="M14 21L19 26L30 15M15 33H30" fill="none" stroke="#83ddf7" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" /></svg><div><b>Your training log</b><p>Manual entries and completed Tonal sets help select your next lifts and working weights.</p></div></li>
-</ul>
+<h1>How Lock In works with Tonal</h1>
+<picture>
+  <source media="(max-width:760px)" srcset="how-it-works-mobile.png">
+  <img src="how-it-works.png" width="2400" height="792" alt="Oura, Withings, Apple Health and your training log shape the plan in Lock In. You approve a workout for Tonal. Completed sets sync back.">
+</picture>
+<section aria-label="How the connections work">
+<details>
+  <summary>What shapes my workout?</summary>
+  <dl>
+    <dt>Your choices and training log</dt><dd>Your goal, experience, equipment and available time set the starting point. Logged sets, exercise swaps and completed Tonal workouts help choose the next lifts and weights.</dd>
+    <dt>Oura via Home Assistant</dt><dd>Lock In compares readiness, sleep score, hours slept and nightly heart rate variability with up to 28 prior nights. A short night or a heavy training week can lead to an easier suggestion.</dd>
+    <dt>Withings via Home Assistant</dt><dd>Withings Sleep provides a fallback when Oura readiness, sleep score and duration are all missing. A rapid drop in weekly weight from a connected scale can lower the suggested effort.</dd>
+    <dt>Apple Health</dt><dd>If you opt in, daily minutes in heart rate zones help estimate training load alongside lifting volume and how recently you trained each muscle group.</dd>
+  </dl>
+  <p>All connections are optional. You can try the sample or keep a local log without pairing.</p>
+</details>
+<details>
+  <summary>What do I send to Tonal?</summary>
+  <p>You review and approve a Custom workout. It includes the title, exercises, blocks, rounds, warm-up percentages, reps and supported modes. Aero intervals use time and resistance levels.</p>
+  <p>Lock In checks the movement library and available Custom Moves through the unofficial Tonal API. If a move is missing, add it in the Tonal app or swap it before sending. Bodyweight plans stay in Lock In.</p>
+  <p>Open the saved workout under Custom on your trainer to start. Lock In has no live control over the machine.</p>
+</details>
+<details>
+  <summary>What comes back after I train?</summary>
+  <p>Lock In imports completed workouts, including reps and weights. It skips workouts already imported. Sync manually or let the server check every three hours by default.</p>
+  <p>Those sets guide your next session. For example, completing three sets of 12 incline presses at 40 lb can raise the next suggestion to 42 lb. Easy days leave your working-weight progression alone.</p>
+</details>
+<details>
+  <summary>What stays out of the export?</summary>
+  <p>Health readings, notes, shot logs and suggested lifting weights in pounds stay out of the Tonal workout. Body composition, wake-ups and Tonal Strength Scores are for reference.</p>
+  <p>Optional Apple Health sharing sends daily zone totals to your paired server. Live Apple Watch pulse stays on your devices.</p>
+</details>
 </section>
-<section class="step">
-<h2><span class="tag">02</span> Your Lock In plan</h2>
-<div class="art plan" role="img" aria-label="Sample 20-minute plan. Three rounds of neutral grip deadlifts and incline chest presses, resting 90 seconds after each pair, then two sets of reverse crunches."></div>
-<p>In this example you pressed 40 lb for three sets of 12. You reached the top of the rep range, so Lock In suggests 42 lb next time.</p>
-</section>
-<section class="step">
-<h2><span class="tag">03</span> The Tonal connection</h2>
-<div class="art machine" role="img" aria-label="Illustration of a wall-mounted cable trainer"></div>
-<h3 class="send">Review and send →</h3>
-<p>Lock In uses the unofficial Tonal API to check each movement. You review the whole workout before saving it to Tonal. Open it under Custom on the trainer to begin.</p>
-<h3 class="sync">← What sync brings back</h3>
-<p>Completed workouts, reps and weights return to your log. Lock In checks every three hours by default. You can also sync manually. Strength Scores are available for reference.</p>
-</section>
-</div>
-<section class="explore">
-<h2>A closer look</h2>
-<div class="grid">
-<details><summary>Why would today’s plan get easier?</summary><p>Lock In compares your sleep and readiness with your own baseline. A short night or a high training load can prompt an easier day. Recent lifting volume, repeated muscle groups and optional heart rate zone totals help explain that choice. You decide the effort.</p></details>
-<details><summary>What exactly goes to Tonal?</summary><p>After confirmation, Lock In creates a Custom workout with a title, movement IDs, blocks, rounds, warm-up percentages, target reps and supported modes. Aero intervals use a duration and resistance level. You start the session on the trainer. Lock In does not control the machine live.</p></details>
-<details><summary>What if a movement is missing?</summary><p>Lock In checks Tonal’s library and any available Custom Moves. If it cannot identify every move, the send stops. Create the move in the Tonal app and refresh, or swap the exercise in Lock In. Bodyweight plans stay in Lock In.</p></details>
-<details><summary>Which data stays out of the workout?</summary><p>The template excludes suggested lifting weights in pounds, health readings, notes and shot logs. Body composition, wake-ups and Tonal Strength Scores are for reference. Optional Apple Health sharing sends daily zone minutes to your paired server. Live Apple Watch pulse stays on your devices.</p></details>
-<details><summary>What happens after I finish?</summary><p>Sync imports completed Tonal workouts and skips workout IDs already in your log. Working sets with recorded reps help guide future plans. An easy day leaves your working-weight progression alone.</p></details>
-<details><summary>Do I need all these connections?</summary><p>No. Practice uses sample numbers, and you can keep a local log on one device. Pair with your private server for shared plans and cross-device history. Each integration is optional. The diagram shows a paired setup.</p></details>
-</div>
-</section>
-<nav aria-label="More about Lock In"><a href="https://lockin.roflix.club/">Open Lock In ↗</a><a href="how-it-works.png" download="Lock-In-How-It-Works.png">Save infographic ↓</a><a href="https://github.com/rohanpandula/lock-in">GitHub ↗</a></nav>
+<nav aria-label="Links"><a href="https://lockin.roflix.club/">Open Lock In ↗</a><a href="how-it-works.png" download="Lock-In.png">Save image ↓</a><a href="https://github.com/rohanpandula/lock-in">GitHub ↗</a></nav>
 </main>
 </body>
 </html>
