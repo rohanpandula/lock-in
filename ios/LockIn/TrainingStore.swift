@@ -1,0 +1,476 @@
+import Foundation
+import Combine
+#if os(iOS)
+import UIKit
+import BackgroundTasks
+#endif
+
+// Only unsent sets and their plan need a local copy. The server owns history.
+struct DraftBackup: Codable {
+    var live: LiveWorkout
+    var workout: Workout
+
+    // Legacy pairings always belong to the original log. Additional logs have
+    // a stable UUID in the Keychain, so a revoked device can safely re-pair.
+    static func location(_ scope: UUID?) -> URL {
+        let file = scope.map { "ActiveWorkout-" + $0.uuidString + ".json" } ?? "ActiveWorkout.json"
+        #if LOCKIN_SYNC_TESTS
+        return URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appending(path: file)
+        #else
+        return URL.applicationSupportDirectory.appending(path: file)
+        #endif
+    }
+
+    func save(_ scope: UUID? = nil) throws {
+        let file = Self.location(scope)
+        let directory = file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(self).write(to: file, options: [.atomic, .completeFileProtection])
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        var url = file
+        try url.setResourceValues(flags)
+    }
+    static func clear(_ scope: UUID? = nil) { try? FileManager.default.removeItem(at: location(scope)) }
+    static func load(_ scope: UUID? = nil) throws -> Self? {
+        let location = Self.location(scope)
+        if !FileManager.default.fileExists(atPath: location.path) { return nil }
+        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: location))
+    }
+}
+
+@MainActor final class TrainingStore: ObservableObject {
+    static let shared = TrainingStore()
+    let api: LockAPI
+    let activity = WorkoutActivity()
+    @Published var resumeWorkout = false
+    @Published var activeBlock = 0
+    @Published var activeMovement = 0
+    @Published var tracking = false
+    @Published var displayingActivity = false
+    @Published var timing = WorkoutTiming() {
+        didSet {
+            #if os(iOS)
+            if oldValue.restEnd != timing.restEnd {
+                Task { await RestAlerts.shared.setDeadline(timing.restEnd) }
+            }
+            #endif
+        }
+    }
+    @Published var activityMessage: String?
+    @Published var allowActivity = UserDefaults.standard.object(forKey: "workoutLiveActivity") as? Bool ?? true
+    @Published var paired: Bool
+    @Published var dashboard: Dashboard?
+    @Published var workout: Workout?
+    @Published var live: LiveWorkout?
+    @Published var changeID = 0
+    @Published var busy = false
+    @Published var offline = false
+    @Published var loadFailed = false
+    @Published var conflict = false
+    @Published var dirty = false
+    @Published var saving = false
+    @Published var warning: String?
+    @Published var result: WorkoutResult?
+    @Published var editing = false
+    private var editID = 0
+    private var reading = false
+    private var heartbeat: Task<Void, Never>?
+    private var delayedSave: Task<Void, Never>?
+    private var sessionID = UUID()
+    private var lastUpdate: String?
+    private var activityUpdates: AnyCancellable?
+
+    init() {
+        let api = LockAPI()
+        self.api = api
+        paired = api.isPaired
+        #if os(iOS)
+        if (!paired && UIApplication.shared.isProtectedDataAvailable) || !allowActivity { activity.endAll() }
+        #endif
+        // Observe the model even while a sheet covers the tab hierarchy. Coalesce
+        // related edits and never send typing or health updates to ActivityKit.
+        activityUpdates = objectWillChange
+            .receive(on: RunLoop.main)
+            .map { [weak self] _ in self?.activitySnapshot }
+            .removeDuplicates()
+            .sink { [weak self] state in
+                guard let self else { return }
+                #if os(iOS)
+                WatchBridge.shared.update(self)
+                #endif
+                guard let state, self.allowActivity else { return }
+                self.activity.update(state)
+            }
+    }
+    var tonalConfigured: Bool { dashboard?.tonal.configured ?? false }
+    var hasPendingEdits: Bool { dirty || saving || conflict }
+    var syncText: String {
+        if conflict { return "Review edits" }
+        if offline { return dirty ? "Unsynced" : "Offline" }
+        if saving || dirty { return "Saving…" }
+        return "Synced"
+    }
+
+    func pair(code: String, name: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await api.pair(code: code, name: name)
+            paired = true
+            warning = nil
+        } catch { report(error) }
+    }
+    func signOut() {
+        guard !hasPendingEdits else {
+            warning = "Sync your workout before disconnecting this device."
+            return
+        }
+        clear()
+    }
+    private func clear() {
+        finishTracking()
+        heartbeat?.cancel()
+        delayedSave?.cancel()
+        #if os(iOS)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID)
+        WidgetSnapshot.clear()
+        HealthSync.shared.disconnect()
+        WeeklyReminder.clear()
+        Task { await RestAlerts.shared.setDeadline(nil) }
+        #endif
+        api.clearSession()
+        sessionID = UUID()
+        paired = false
+        loadFailed = false
+        offline = false
+        workout = nil
+        dashboard = nil
+        live = nil
+        result = nil
+        lastUpdate = nil
+        dirty = false
+        conflict = false
+        editing = false
+        changeID += 1
+    }
+    func report(_ error: Error) {
+        if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+        if let issue = error as? LockAPIError {
+            if issue.status == 401 && paired {
+                clear()
+                warning = "Your device pairing ended. Enter a new code to reconnect."
+                return
+            }
+            if issue.status == 409 { conflict = true; return }
+            if issue.status == 0 { offline = true }
+        }
+        warning = error.localizedDescription
+    }
+    // A full-screen training view can remove the tab view from the hierarchy.
+    // Keep the update loop tied to the scene so it runs while training, too.
+    func setActive(_ active: Bool) {
+        heartbeat?.cancel()
+        heartbeat = nil
+        #if os(iOS)
+        // An intent can start the process while Keychain is locked. Retry on
+        // unlock before presenting a new pairing flow or ending an activity.
+        if active && !paired && UIApplication.shared.isProtectedDataAvailable {
+            if api.retryKeychain() { paired = true }
+            else { activity.endAll(); WidgetSnapshot.clear() }
+        }
+        if !active && paired { Self.scheduleWidgetRefresh() }
+        #endif
+        guard active, paired else {
+            if paired { Task { await save() } }
+            return
+        }
+        heartbeat = Task { [weak self] in
+            await self?.activate()
+            #if os(iOS)
+            if let self, self.paired {
+                await HealthSync.shared.automaticSync(store: self)
+                await RestAlerts.shared.setDeadline(self.timing.restEnd)
+            }
+            #endif
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                await self?.poll()
+                #if os(iOS)
+                if let self, self.paired, !self.offline {
+                    await HealthSync.shared.automaticSync(store: self)
+                }
+                #endif
+            }
+        }
+    }
+
+    func activate() async {
+        guard paired else { return }
+        api.preferLAN()
+        if live == nil {
+            do {
+                if let pending = try DraftBackup.load(api.draftScope) {
+                    live = pending.live
+                    workout = pending.workout
+                    restoreTracking()
+                    dirty = true
+                }
+            } catch {
+                loadFailed = true
+                warning = "Couldn’t open your saved draft. Unlock your phone and retry."
+                return
+            }
+        }
+        await poll(force: true)
+    }
+
+    func poll(force: Bool = false) async {
+        guard paired, !busy, !reading, !saving, !conflict, !editing || force else { return }
+        if dirty { await save() }
+        guard paired, !hasPendingEdits else { return }
+        if force || dashboard == nil || workout == nil { await refresh(); return }
+        let version = editID, id = sessionID
+        reading = true
+        defer { reading = false }
+        do {
+            let next: LiveWorkout = try await api.get("/api/live")
+            guard id == sessionID, version == editID, !busy, !editing, !hasPendingEdits else { return }
+            offline = false
+            if next.revision != live?.revision || next.day != live?.day || next.update != lastUpdate {
+                await refresh()
+            }
+        } catch {
+            if (error as? LockAPIError)?.status == 401 { report(error) }
+            else if !Task.isCancelled { offline = true }
+        }
+    }
+
+    func refresh() async {
+        guard paired, !hasPendingEdits else { return }
+        let version = editID, id = sessionID
+        do {
+            let state: Dashboard = try await api.get("/api/state")
+            let query = state.live.plan?.query ?? "minutes=\(state.next.minutes)"
+            let next: Workout = try await api.get("/api/session?\(query)")
+            guard id == sessionID, version == editID, !hasPendingEdits,
+                  state.live.revision >= (live?.revision ?? 0) else { return }
+            let oldKey = sessionKey
+            let reset = live?.plan != nil && state.live.plan == nil
+            let loggedElsewhere = state.live.plan == nil && state.week.done > (dashboard?.week.done ?? state.week.done)
+            loadFailed = false
+            dashboard = state
+            live = state.live
+            lastUpdate = state.live.update
+            workout = next
+            #if os(iOS)
+            updateWidget()
+            #endif
+            if tracking && (oldKey != sessionKey || reset || loggedElsewhere) {
+                finishTracking()
+            } else if oldKey == nil {
+                restoreTracking()
+            } else if !next.blocks.indices.contains(activeBlock) {
+                activeBlock = 0
+                activeMovement = 0
+            } else if !next.blocks[activeBlock].items.indices.contains(activeMovement) {
+                activeMovement = 0
+            }
+            offline = false
+            changeID += 1
+        } catch {
+            guard !Task.isCancelled else { return }
+            if (error as? LockAPIError)?.status == 401 { report(error); return }
+            if dashboard == nil || workout == nil {
+                if !loadFailed && (error as? LockAPIError)?.status != 0 { report(error) }
+                loadFailed = true
+            }
+            offline = true
+        }
+    }
+
+    func edit(_ row: SetEntry, in item: Exercise, at index: Int) {
+        guard !busy, !conflict, var next = live, let workout else { return }
+        let entries = next.rows(for: item)
+        guard entries.indices.contains(index) else { return }
+        focusMovement(item)
+        next.plan = workout.plan
+        next.set(row, for: item, at: index)
+        live = next
+        if row.done != entries[index].done {
+            timing = .init()
+            if row.done {
+                let step = workout.following(item, at: index, in: next)
+                if let upcoming = step.next {
+                    focusMovement(upcoming)
+                    if step.rest > 0 { timing.rest(step.rest, for: upcoming) }
+                }
+            }
+        }
+        editID += 1
+        dirty = true
+        cacheDraft()
+        delayedSave?.cancel()
+        delayedSave = Task {
+            do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+            delayedSave = nil
+            await save()
+        }
+    }
+    private func cacheDraft() {
+        guard let workout, let live else { return }
+        do { try DraftBackup(live: live, workout: workout).save(api.draftScope) }
+        catch { warning = "Couldn’t protect a local copy. Keep the app open until it syncs." }
+    }
+
+    func save() async {
+        guard dirty, paired, !saving, !conflict, !Task.isCancelled else { return }
+        saving = true
+        defer { saving = false }
+        while dirty, let outgoing = live, paired {
+            let version = editID, id = sessionID
+            do {
+                let saved: LiveWorkout
+                do {
+                    saved = try await api.post("/api/live", outgoing)
+                } catch let issue as LockAPIError where issue.status == 409 {
+                    // An acknowledgement may have been lost on a network change.
+                    let remote: LiveWorkout = try await api.get("/api/live")
+                    guard remote.matches(outgoing) else { throw issue }
+                    saved = remote
+                }
+                guard id == sessionID else { return }
+                live?.revision = saved.revision
+                offline = false
+                if editID == version {
+                    dirty = false
+                    live = saved
+                    DraftBackup.clear(api.draftScope)
+                } else { cacheDraft() }
+            } catch {
+                if (error as? LockAPIError)?.status == 0 || error is URLError || Task.isCancelled { offline = true }
+                else { report(error) }
+                return
+            }
+        }
+    }
+
+    func discardDraft() async {
+        guard !saving, !busy else { return }
+        finishTracking()
+        DraftBackup.clear(api.draftScope)
+        dirty = false
+        conflict = false
+        workout = nil
+        live = nil
+        editID += 1
+        await refresh()
+    }
+
+    private func begin() async -> Bool {
+        guard !busy, !conflict else { return false }
+        busy = true
+        editing = false
+        delayedSave?.cancel()
+        while saving { try? await Task.sleep(for: .milliseconds(30)); if Task.isCancelled { busy = false; return false } }
+        await save()
+        guard !hasPendingEdits, paired else { busy = false; return false }
+        editID += 1
+        return true
+    }
+
+    func change(to plan: Plan) async {
+        guard await begin() else { return }
+        defer { busy = false }
+        guard var next = live else { return }
+        do {
+            // Keep an explicit easy-day override. Otherwise let the server choose
+            // the effort for the new time budget from the same recovery inputs.
+            let automatic = workout?.minutes != plan.minutes && workout?.autoEffort == workout?.effort
+            let query = automatic ? "kind=\(plan.kind)&minutes=\(plan.minutes)" : plan.query
+            let updated: Workout = try await api.get("/api/session?\(query)")
+            next.plan = updated.plan
+            next.draft = [:]
+            let saved: LiveWorkout = try await api.post("/api/live", next)
+            finishTracking()
+            workout = updated
+            live = saved
+            #if os(iOS)
+            updateWidget()
+            #endif
+            offline = false
+        } catch { report(error) }
+    }
+    func modify<T: Encodable>(_ path: String, _ body: T) async {
+        guard await begin() else { return }
+        defer { busy = false }
+        do {
+            let _: Ack = try await api.post(path, body)
+            await refresh()
+        } catch { report(error) }
+    }
+
+    func log(notes: String, omitUnchecked: Bool = false) async -> Bool {
+        guard await begin() else { return false }
+        defer { busy = false }
+        guard let workout, let live else { return false }
+        do {
+            let body = try LogEntry(workout: workout, live: live, notes: notes,
+                                    omitUnchecked: omitUnchecked && live.checked > 0)
+            let receipt: LogReceipt = try await api.post("/api/log", body)
+            result = WorkoutResult(title: workout.title, entry: body, receipt: receipt)
+            finishTracking()
+            self.live = nil
+            self.workout = nil
+            changeID += 1
+            await refresh()
+            return true
+        } catch { report(error); return false }
+    }
+}
+
+#if os(iOS)
+extension TrainingStore {
+    static let refreshID = "club.roflix.lockin.widget-refresh"
+    static func scheduleWidgetRefresh() {
+        let request = BGAppRefreshTaskRequest(identifier: refreshID)
+        let now = Date()
+        let calendar = Calendar.current
+        let hour = calendar.component(.hour, from: now)
+        // Ask for morning readiness. The system chooses the delivery time.
+        if hour < 6 || hour >= 22 {
+            request.earliestBeginDate = calendar.nextDate(after: now, matching: DateComponents(hour: 6, minute: 15),
+                                                          matchingPolicy: .nextTime)
+        } else { request.earliestBeginDate = now.addingTimeInterval(2 * 3600) }
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    func refreshWidgetInBackground() async {
+        guard UIApplication.shared.isProtectedDataAvailable else {
+            Self.scheduleWidgetRefresh()
+            return
+        }
+        guard api.retryKeychain() else { WidgetSnapshot.clear(); return }
+        Self.scheduleWidgetRefresh()
+        guard !tracking, !editing, !busy, !hasPendingEdits else { return }
+        // Load the same protected draft as a foreground launch. Never send
+        // credentials to the extension or downgrade Keychain protection.
+        if !paired { paired = true }
+        await activate()
+        if paired, !offline { await HealthSync.shared.automaticSync(store: self) }
+    }
+
+    func updateWidget() {
+        guard paired, let state = dashboard, let workout else { return }
+        let recovery = state.recovery
+        let hint = recovery.level == "tired" ? "Easy day" : recovery.level == "steady" ? "Steady" : nil
+        let snapshot = WidgetSnapshot(updated: Date(), recovery: hint,
+            readiness: recovery.readiness.map { Int($0.rounded()) },
+            kind: workout.kind, minutes: workout.minutes, title: workout.title, weekDone: state.week.done,
+            doneToday: state.doneToday, weekStart: state.week.start, activeDays: state.week.sessions.map(\.date),
+            today: state.today)
+        WidgetSnapshot.save(snapshot)
+    }
+}
+#endif

@@ -1,0 +1,12 @@
+data
+.env
+.git
+test
+tls
+ios
+docs
+*.db*
+.env.*
+
+bridge-private
+bridge

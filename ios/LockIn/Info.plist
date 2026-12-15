@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>$(DEVELOPMENT_LANGUAGE)</string>
+<key>ITSAppUsesNonExemptEncryption</key><false/>
+<key>CFBundleDisplayName</key><string>Lock In</string>
+<key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+<key>UIBackgroundModes</key><array><string>fetch</string></array>
+<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>club.roflix.lockin.widget-refresh</string></array>
+<key>NSCameraUsageDescription</key><string>Scan a one-time Lock In pairing code to connect this device to your private log.</string>
+<key>NSHealthUpdateUsageDescription</key><string>Lock In saves a workout to Apple Health only when you choose Save to Health on your Apple Watch. The iPhone sync reads workout zones.</string>
+<key>NSHealthShareUsageDescription</key><string>Read workouts and heart rate zones to compare your training load. Only daily zone minutes are shared with your paired Lock In server.</string>
+<key>NSAlarmKitUsageDescription</key><string>Sound an alarm when your rest between sets ends, even if your phone is locked.</string>
+<key>NSSupportsLiveActivities</key><true/>
+<key>CFBundleURLTypes</key>
+<array>
+    <dict>
+        <key>CFBundleURLName</key><string>$(PRODUCT_BUNDLE_IDENTIFIER).workout</string>
+        <key>CFBundleTypeRole</key><string>Editor</string>
+        <key>CFBundleURLSchemes</key><array><string>lockin</string></array>
+    </dict>
+</array>
+<key>UILaunchScreen</key><dict/>
+<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
+<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+<key>NSLocalNetworkUsageDescription</key><string>Connect directly to your Lock In server at home and use the remote connection when away.</string>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+<key>WANHost</key><string>$(WAN_HOST)</string>
+<key>LANHost</key><string>$(LAN_HOST)</string>
+<key>LANPort</key><string>$(LAN_PORT)</string>
+<key>LANPin</key><string>$(LAN_CERT_SHA256)</string>
+</dict></plist>

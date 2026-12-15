@@ -1,0 +1,6 @@
+PRODUCT_BUNDLE_IDENTIFIER = club.roflix.lockin
+WAN_HOST = lockin.roflix.club
+LAN_HOST =
+LAN_PORT = 8879
+LAN_CERT_SHA256 =
+#include? "Local.xcconfig"

@@ -1,0 +1,20 @@
+services:
+  ha-bridge:
+    build: ./bridge
+    restart: unless-stopped
+    environment:
+      BRIDGE_SSH: ${BRIDGE_SSH:?Set BRIDGE_SSH in the private env file}
+    volumes:
+      - ./bridge-private/identity:/identity:ro
+      - ./bridge-private/snapshots:/snapshots
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [sensors]
+  lockin:
+    environment:
+      LOCKIN_HA_SNAPSHOT: /sensors/sensors.json
+    volumes:
+      - ./bridge-private/snapshots:/sensors:ro
+networks:
+  sensors: {}

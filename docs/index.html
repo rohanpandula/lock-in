@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lock In · Screen library</title>
+<style>
+@font-face{font-family:Geist;src:url(../public/geist.woff2);font-weight:100 900}
+*{box-sizing:border-box}html{color-scheme:dark}body{margin:0;background:#111113;color:#f6f6f4;font:16px/1.5 Geist,system-ui,sans-serif}button{background:none;color:inherit;font:inherit;border:none;cursor:pointer;border-radius:10px;min-height:44px;padding:8px 14px}button:hover{background:#252528}button:focus-visible{outline:2px solid #c8eb56}
+main{max-width:1440px;margin:auto;padding:32px clamp(18px,4vw,64px) 70px}header,nav,.bar,.brand,.name,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.brand{font-size:22px;font-weight:670;letter-spacing:-1px}.brand svg{width:32px}header{padding-bottom:22px;border-bottom:1px solid #303035}small,footer{font:12px ui-monospace,monospace;text-transform:uppercase;letter-spacing:.1em;color:#aaaab2}h1{font-size:clamp(42px,6vw,78px);letter-spacing:-.065em;line-height:1.06;margin:44px 0 12px;font-weight:620}p{color:#aaaab2;margin:0 0 24px}nav{justify-content:start;gap:4px}nav button{color:#bbbcc2;font-size:15px}nav [aria-pressed=true]{color:#111113;background:#c8eb56;font-weight:580}
+h2{font-size:22px;margin:42px 0 18px;letter-spacing:-.03em}h2 small{margin-left:10px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,258px),1fr));gap:26px 18px}.tile{min-width:0;padding:0;text-align:left;overflow:hidden}.preview{display:block;background:#1b1b1f;padding:16px 16px 0;aspect-ratio:3/4;border:1px solid #343438;border-radius:15px;overflow:hidden}.wide .preview{aspect-ratio:1.36}.wide{grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr))}img{width:100%;display:block}.preview img{border-radius:8px 8px 0 0}.tile:hover .preview{border-color:#c8eb56}.name{font-weight:560;padding:12px 6px}.name small{color:#c8eb56}
+dialog{width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;border:0;padding:0;background:#1b1b1e}dialog[open]{display:flex;flex-direction:column}body:has(dialog[open]){overflow:hidden}.bar{padding:10px 20px;flex-shrink:0;background:#101012;border-bottom:1px solid #343438}.bar div{display:flex;gap:6px}.bar b{font-size:18px;font-weight:550}.art{overflow:auto;flex:1;padding:22px 12px;overscroll-behavior:contain}.art img{margin:auto;max-width:420px;border-radius:16px;border:1px solid #38383a}.art .desktop{max-width:1280px}.art.zoom img{max-width:none;width:auto}.art button{margin:16px auto;display:block;background:#303035}footer{margin-top:56px;padding-top:20px;border-top:1px solid #303035}a{color:#c8eb56;text-decoration:none} @media(max-width:650px){.grid:not(.wide){grid-template-columns:1fr 1fr;gap:18px 10px}.preview{padding:7px 7px 0}.name{font-size:14px;gap:4px}.bar{gap:2px;padding:8px}.bar button{padding:6px 10px}.bar b{font-size:15px}.name small{display:none}}
+</style></head><body>
+<main><header><div class="brand"><svg viewBox="0 0 33 21" fill="none" stroke="#c8eb56" stroke-width="2.6"><rect x="2" y="2" width="5" height="17" rx="1"/><rect x="26" y="2" width="5" height="17" rx="1"/><path d="M7 10H26M12 5V16M21 5V16"/></svg>Lock In</div><small>Google Stitch · 20 screens</small></header>
+<h1>Training companion</h1><p>Explore the screen designs with sample data. Open a screen to see the full layout and switch sizes.</p>
+<nav aria-label="Screen size"></nav><div id="sections"></div>
+<footer>Lock In · Design review<a href="https://stitch.google.com/projects/2429033988966744612">Open in Stitch ↗</a></footer></main>
+<dialog aria-label="Full screen preview"><div class="bar"><button id="close">← All screens</button><b></b><div><button id="size">Desktop</button><button id="zoom">Zoom</button><button aria-label="Previous" id="prev">←</button><button aria-label="Next" id="next">→</button></div></div><div class="art"><img alt=""><button id="follow"></button></div></dialog>
+<script>
+const names={today:'Today',workout:'Active workout',swap:'Swap exercise',aero:'Aero intervals',review:'Review workout',history:'History',body:'Body & recovery',setup:'Setup',custom:'Custom Moves',preferences:'Preferences',sensors:'Home Assistant',connect:'Connect Tonal',unlock:'Pair device'};
+const wide=['today','workout','review','history','body','setup','custom'];
+const groups=[['Training',['today','workout','swap','aero','review']],['History & recovery',['history','body']],['Connections & settings',['setup','custom','preferences','sensors','connect','unlock']],['Desktop',wide.map(k=>k+'-desktop')]];
+const $=s=>document.querySelector(s),dialog=$('dialog'),key=n=>n.split('-')[0],src=n=>'screens/'+n+'.png';
+let current,order=[];
+function draw(size){
+ order=[];$('#sections').replaceChildren();
+ for(const [name,items] of groups){
+  const desktop=name==='Desktop';
+  if((size==='Mobile'&&desktop)||(size==='Desktop'&&!desktop))continue;
+  const section=document.createElement('section');section.innerHTML='<h2>'+name+' <small>'+items.length+'</small></h2><div class="grid'+(desktop?' wide':'')+'"></div>';$('#sections').append(section);
+  for(const n of items){
+   order.push(n);
+   const b=document.createElement('button');b.className='tile';b.innerHTML='<span class="preview"><img alt="" src="'+src(n)+'"></span><span class="name">'+names[key(n)]+'<small>↗</small></span>';b.onclick=()=>openArt(n);section.lastChild.append(b);
+  }
+ }
+ for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-pressed',b.textContent===size);
+}
+for(const s of ['All','Mobile','Desktop']){const b=document.createElement('button');b.textContent=s;b.onclick=()=>draw(s);$('nav').append(b)}
+function openArt(n){
+ current=n;const base=key(n),desktop=n!==base;
+ $('.bar b').textContent=names[base]+' · '+(desktop?'Desktop':'Mobile');
+ $('#size').hidden=!wide.includes(base);$('#size').textContent=desktop?'Mobile':'Desktop';
+ $('#size').onclick=()=>openArt(desktop?base:base+'-desktop');
+ $('.art img').src=src(n);$('.art img').className=desktop?'desktop':'';$('.art img').alt=names[base]+' design';$('.art').classList.remove('zoom');$('#zoom').textContent='Zoom';
+ if(!dialog.open)dialog.showModal();$('.art').scrollTo(0,0);
+ const to={today:'workout',workout:'review',swap:'workout',aero:'history',review:'history',history:'body',body:'setup',setup:'custom',custom:'today',preferences:'setup',sensors:'body',connect:'setup',unlock:'today'}[base];
+ $('#follow').textContent=names[to]+' →';$('#follow').onclick=()=>openArt(to+(desktop&&wide.includes(to)?'-desktop':''));
+}
+function step(d){const list=order.includes(current)?order:groups.flatMap(g=>g[1]);openArt(list[(list.indexOf(current)+d+list.length)%list.length])}
+$('#close').onclick=()=>dialog.close();$('#prev').onclick=()=>step(-1);$('#next').onclick=()=>step(1);$('#zoom').onclick=()=>{$('#zoom').textContent=$('.art').classList.toggle('zoom')?'Fit':'Zoom'};
+dialog.onkeydown=e=>{if(e.key==='ArrowRight')step(1);if(e.key==='ArrowLeft')step(-1)};draw('All');
+</script></body></html>
