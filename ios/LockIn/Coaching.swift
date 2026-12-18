@@ -136,49 +136,47 @@ struct WeeklyCoach: View {
     }
 }
 
+extension Workout {
+    func effortReason(_ recovery: Dashboard.Recovery) -> String {
+        if effort != autoEffort {
+            let suggestion = autoEffort == "push" ? "push" : autoEffort == "easy" ? "easy" : "regular"
+            return "You changed the suggested \(suggestion) effort."
+        }
+        return effortWhy ?? recovery.reason
+    }
+}
+
 struct PlanReason: View {
     let recovery: Dashboard.Recovery
     let workout: Workout
     let suggestedMinutes: Int
     @State private var showing = false
 
-    private var reason: String {
-        if workout.effort != workout.autoEffort {
-            let suggestion = workout.autoEffort == "push" ? "push" : workout.autoEffort == "easy" ? "easy" : "regular"
-            return "You changed the suggested \(suggestion) effort."
-        }
-        return workout.effortWhy ?? recovery.reason
-    }
+    private var reason: String { workout.effortReason(recovery) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            TrainingLine {
-                Label(workout.effortLabel ?? (workout.kind == "AERO" ? "Aero day" :
-                    workout.effort == "easy" ? "Easy day" : "Working day"),
-                      systemImage: "gauge.with.dots.needle.50percent").font(.headline)
-            } trailing: {
-                Text("\(workout.minutes) min").kicker()
-            }
-            Text(reason).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-            if let how = workout.effortHow {
-                Text(how).font(.subheadline).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
-            }
-            if let readiness = recovery.readiness {
-                Label("Oura readiness  \(readiness.weightText)/100", systemImage: "moon.stars.fill")
-                    .font(.subheadline.bold()).foregroundStyle(Color.lime)
-            }
-            DisclosureGroup("Why this plan?", isExpanded: $showing) {
-                VStack(alignment: .leading, spacing: 12) {
-                    if showing {
-                        recoveryDetails
-                        Divider()
-                        Text("Exercise choices").kicker()
-                        Text(workout.why).font(.subheadline)
-                        LocalRecap(facts: [recovery.reason, workout.effortLabel ?? workout.kind,
-                                           reason, workout.why, workout.effortHow ?? ""].joined(separator: "\n"))
+        DisclosureGroup(isExpanded: $showing) {
+            VStack(alignment: .leading, spacing: 12) {
+                if showing {
+                    if let how = workout.effortHow {
+                        Text(how).font(.subheadline).foregroundStyle(Color.muted)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
-            }.font(.subheadline.weight(.medium))
+                    recoveryDetails
+                    Divider()
+                    Text("Exercise choices").kicker()
+                    Text(workout.why).font(.subheadline)
+                    LocalRecap(facts: [recovery.reason, workout.effortLabel ?? workout.kind,
+                                       reason, workout.why, workout.effortHow ?? ""].joined(separator: "\n"))
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Why this plan?").font(.headline)
+                if let readiness = recovery.readiness {
+                    Label("Oura readiness  \(readiness.weightText)/100", systemImage: "moon.stars.fill")
+                        .font(.subheadline).foregroundStyle(Color.muted)
+                }
+            }
         }.trainingCard()
     }
 

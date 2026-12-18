@@ -18,10 +18,12 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     let weekStart: String?
     let activeDays: [String]
     let today: String?
+    let onTonal: Bool?
 
     init(updated: Date, recovery: String?, readiness: Int?, kind: String,
          minutes: Int, title: String, weekDone: Int, doneToday: Bool,
-         weekStart: String? = nil, activeDays: [String] = [], today: String? = nil) {
+         weekStart: String? = nil, activeDays: [String] = [], today: String? = nil,
+         onTonal: Bool = false) {
         self.updated = updated
         self.recovery = recovery
         self.readiness = readiness.flatMap { (0...100).contains($0) ? $0 : nil }
@@ -33,6 +35,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         self.weekStart = weekStart
         self.activeDays = activeDays
         self.today = today
+        self.onTonal = onTonal
     }
 
     // Remove yesterday's plan even if the app stays closed overnight.

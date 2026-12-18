@@ -646,3 +646,75 @@ test('zone sharing requires pairing, stays out of token exports and cannot inval
   assert.equal(clear.recovery.load.daysWithZones,0);
   assert.equal(clear.next.minutes,45);
 });
+
+async function reviewedPlan(t) {
+  const {call,state} = await withMoves(t);
+  const live = (await call('/api/live')).data;
+  const preview = (await call('/api/tonal/preview?kind=LIFT&minutes=20&effort=normal')).data;
+  const reviewed = Object.fromEntries(preview.items.map(({key,match}) => [key,match.id]));
+  const plan = {kind:'LIFT',minutes:20,effort:'normal'};
+  const save = {...plan,day:live.day,revision:live.revision,reviewed};
+  return {call, state, live, preview, plan, save, reviewed};
+}
+
+test('a single Tonal receipt survives retries, completes once and can be dismissed without losing history', async t => {
+  const {call, state, live, preview, save, reviewed} = await reviewedPlan(t);
+  const send = () => call('/api/tonal/push',save);
+  const [a,b] = await Promise.all([send(),send()]);
+  assert.equal(a.status,200);
+  const {handoff} = a.data;
+  assert.deepEqual(b.data.handoff,handoff);
+  assert.equal(handoff.title,preview.title);
+  assert.equal(handoff.status,'sent');
+  assert.equal(handoff.autoSync,false);
+  assert.ok(handoff.key && handoff.workout && handoff.sentAt);
+  assert.equal((await send()).data.id,a.data.id);
+  assert.equal(state.created.length,1);
+  const after = (await call('/api/live')).data;
+  assert.notEqual(after.update,live.update);
+  assert.deepEqual(after.draft,{});
+  assert.equal(after.revision,live.revision);
+  const read = async () => (await call('/api/state')).data.tonal.handoff;
+  assert.deepEqual(await read(),handoff);
+  state.workoutTitle = preview.title;
+  state.workoutSets = [['deadlift',3,80,8],['incline',3,40,12],['revcrunch',2,15,12]].flatMap(
+    ([key,n,avgWeight,repCount]) => Array(n).fill({movementId:reviewed[key],avgWeight,repCount}));
+  assert.equal((await call('/api/tonal/sync',{})).data.imported,2);
+  const done = await read();
+  assert.equal(done.status,'completed');
+  assert.equal(done.result.sets,8);
+  assert.match(done.result.detail,/Incline Chest Press.*40 lb/);
+  assert.match(done.result.next,/42 lb/);
+  assert.equal((await call('/api/tonal/sync',{})).data.imported,0);
+  assert.deepEqual(await read(),done);
+  assert.equal((await call('/api/tonal/dismiss',{key:'stale'})).status,400);
+  assert.deepEqual(await read(),done);
+  assert.equal((await call('/api/tonal/dismiss',{key:done.key})).status,200);
+  assert.equal(await read(),null);
+  assert.equal((await call('/api/history')).data.sessions.find(x => x.id===done.result.id).tonal_id,'act-1');
+});
+
+test('unrelated imports leave Today pending and stale plan saves never replace a manual draft', async t => {
+  const {call,state,save,plan,live} = await reviewedPlan(t);
+  const send = body => call('/api/tonal/push',body);
+  const {handoff} = (await send(save)).data;
+  await call('/api/tonal/dismiss',{key:handoff.key});
+  assert.equal((await call('/api/state')).data.tonal.handoff,null);
+  assert.deepEqual((await send(save)).data.handoff,handoff);
+  state.workoutTitle = 'Something else';
+  await call('/api/tonal/sync',{});
+  assert.deepEqual((await call('/api/state')).data.tonal.handoff,handoff);
+  const draft = {deadlift:[{w:'80',r:'7',done:true}]};
+  const written = (await call('/api/live',{...live,plan,draft})).data;
+  assert.equal((await send(save)).status,400);
+  assert.equal((await send({...save,revision:written.revision})).status,400);
+  assert.deepEqual((await call('/api/live')).data.draft,draft);
+  assert.equal(state.created.length,1);
+});
+
+test('manual completion uses the actual working sets for the next target', async t => {
+  const {call,plan} = await reviewedPlan(t);
+  const sets = Array(3).fill({key:'incline',weight:40,reps:12});
+  const {data} = await call('/api/log',{...plan,sets});
+  assert.match(data.celebration.next,/Incline Chest Press.*42 lb/);
+});

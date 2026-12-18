@@ -89,19 +89,32 @@ export function onboarding(view, {code, login, local, existing=false, returnToLo
     clearInterval(timer);
     view.dataset.tab = 'welcome';
     const stage = h('section',{class:'stage '+style},visual,h('div',{class:'intro-content'},children));
+    const [section, reminder] = {
+      'welcome-start':['Welcome','Local and paired logs keep separate histories.'],
+      pairing:['Private log','Only pair devices you trust.'],
+      'local-setup':['Browser log','Stored in this browser.']
+    }[style] || ['Sample workout','Sample only · Nothing saved'];
     view.replaceChildren(
-      h('header',{class:'row between'},brand(),h('span',{class:'eyebrow'},style==='pairing'?'Private log':style==='local-setup'?'Browser log':'First workout')),
+      h('header',{class:'row between'},brand(),h('span',{class:'eyebrow'},section)),
       stage,
-      h('footer',{class:'row between'},h('span',{},style==='pairing'?'Only pair devices you trust.':style==='local-setup'?'Stored in this browser.':'Sample only · Nothing saved'),
-        style && !returnToLog && style!=='pairing' && style!=='local-setup' && secondary('Start over',()=>start())));
+      h('footer',{class:'row between'},h('span',{},reminder),
+        ['practice','review','finish'].includes(style) && secondary('Start over',welcome)));
     if (!restore) window.scrollTo(0,0);
     stage.querySelector(restore || 'h1')?.focus({preventScroll:true});
   }
 
-  function choices(previous) {
-    return h('div',{class:'entry-choices'},
-      secondary(existing?'Open browser log':'Start a local log',()=>existing?resume():personalize(previous)),
-      secondary('Pair this device',()=>pair(previous)));
+  function welcome() {
+    const choice = (id,label,detail,onclick) => h('button',{
+      class:'log-choice',type:'button',onclick,'aria-label':label,'aria-describedby':id
+    },h('span',{},label,h('small',{id},detail)),icon('arrow'));
+    display(diagram(minutes),[
+      heading('Your workouts','How do you want to start?'),
+      h('div',{class:'log-choices'},
+        choice('pair-detail','Use my existing log','Sync across devices with a QR code or eight digits.',()=>pair(welcome)),
+        existing ? choice('local-detail','Open browser log','Continue your workouts in this browser.',resume)
+          : choice('local-detail','Start fresh','Keep your workouts in this browser only.',()=>personalize(welcome)),
+        choice('sample-detail','Try a sample workout','Practice two sets without saving anything.',()=>start()))
+    ],'welcome-start');
   }
   async function resume() {
     try { await local(); }
@@ -116,11 +129,12 @@ export function onboarding(view, {code, login, local, existing=false, returnToLo
     });
     duration.setAttribute('aria-label','Workout length');
     display(diagram(minutes),[
+      back('Back',welcome),
       heading('Choose a duration','How much time do you have?'),duration,
       h('div',{class:'practice-list'},h('div',{class:'eyebrow'},'Practice 2 of '+plan.count+' exercises'),
         plan.moves.map(([name],i)=>h('div',{class:'practice-move'},h('span',{class:'letter'},i?'B':'A'),name))),
       h('p',{class:'dim'},'Try two sets with sample numbers. No equipment or account needed.'),
-      h('div',{},primary('Try a sample set',()=>practice(0)),choices(start))
+      primary('Try a sample set',()=>practice(0))
     ],'',restore);
   }
 
@@ -198,18 +212,27 @@ export function onboarding(view, {code, login, local, existing=false, returnToLo
 
   function pair(previous, preset=null) {
     const digits = h('input',{inputmode:'numeric',pattern:'[0-9]{8}',maxlength:8,autocomplete:'one-time-code',
-      class:'pair-code',required:true,placeholder:'00000000',value:preset||''});
+      class:'pair-code',required:true,placeholder:'00000000',value:preset||'',onpaste:e=>{
+        if (!e.clipboardData) return;
+        e.preventDefault();
+        const pasted = e.clipboardData.getData('text').replace(/[\s-]/g,'');
+        digits.value = /^\d{8}$/.test(pasted) ? pasted : '';
+        error.textContent = digits.value ? '' : 'Paste all eight digits of your Lock In code.';
+      },oninput:()=>{ error.textContent=''; }});
     const name = h('input',{maxlength:50,required:true,value:/iPhone/.test(navigator.userAgent)?'iPhone':/Mac/.test(navigator.userAgent)?'Mac or iPad':'Browser'});
     const error = h('p',{class:'warn small',role:'alert'},preset===''?'This link is incomplete. Enter a new eight-digit code.':'');
     const submit = primary(preset?'Confirm pairing':'Pair device');
     const help = h('details',{class:'pair-help'},h('summary',{},'Where do I get a code?',icon('down')),
-      h('p',{},h('strong',{},'First device'), 'Open Pair Lock In.command on the host Mac or ask your server owner for a private invite.'),
-      h('p',{},h('strong',{},'Another device'), 'On your paired device, go to Setup → Paired devices → Get pairing code.'),
-      h('p',{},h('strong',{},'A separate log'), 'Ask the owner to choose Invite someone in Setup. Their own pairing code would give you access to their log.'));
+      h('p',{},h('strong',{},'Your existing log'), 'On a paired device, open Setup → Paired devices → Get pairing code. Request another if yours expires.'),
+      h('p',{},h('strong',{},'Your first device'), 'Ask your server owner for a code for your log. If you host Lock In on your Mac, open Pair Lock In.command.'),
+      h('p',{},h('strong',{},'Joining a friend’s server'), 'Ask them to choose Invite someone in Setup. Their device code would open their own history.'));
     display(null,[
       back(returnToLog?'Return to log':'Back',()=>previous()),
       heading('One-time invite','Pair this device'),
-      note('Scan the QR code with your camera or enter the eight digits within five minutes.'),
+      note(preset?'Check the device name, then confirm to open the invited log.':
+        'Enter eight digits here or open the QR code with your phone’s camera. Codes work once for five minutes.'),
+      note('TestFlight installs the app. Pairing uses a separate code from Lock In.'),
+      help,
       h('form',{class:'stack',onsubmit:async e=>{
         e.preventDefault();
         submit.disabled=true;
@@ -221,9 +244,9 @@ export function onboarding(view, {code, login, local, existing=false, returnToLo
       h('label',{class:'field'},h('span',{},'Device name'),name),
       h('p',{class:'notice small'},'Pair only with your own log or a personal invite. This device can see and edit that log.',
         existing?' Your browser log stays separate.':''),
-      error,submit),help
+      error,submit)
     ],'pairing');
   }
-  if (code != null || returnToLog) pair(returnToLog || start,code);
-  else start();
+  if (code != null || returnToLog) pair(returnToLog || welcome,code);
+  else welcome();
 }

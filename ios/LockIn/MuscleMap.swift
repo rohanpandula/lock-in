@@ -8,7 +8,9 @@ struct MuscleMap: View {
         "Lats": "Lats", "Upper back": "Back", "Shoulders": "Shoulders"
     ]
     private var targets: [String] {
-        workout.exercises.compactMap { $0.pattern.flatMap { Self.area[$0] } }
+        workout.exercises.compactMap { $0.pattern.flatMap { Self.area[$0] } }.reduce(into: []) { areas, target in
+            if !areas.contains(target) { areas.append(target) }
+        }
     }
     private func shape(_ name: String) -> some View {
         Image("muscle-" + name.lowercased()).renderingMode(.template)
@@ -16,20 +18,12 @@ struct MuscleMap: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Targets").kicker()
-                Spacer()
-                Text(targets.joined(separator: " · "))
-                    .font(.system(.caption, design: .monospaced, weight: .bold)).textCase(.uppercase)
-                    .foregroundStyle(Color.lime).multilineTextAlignment(.trailing)
-            }
-            ZStack {
-                shape("body").foregroundStyle(Color(white: 0.32))
-                ForEach(targets, id: \.self) { target in shape(target).foregroundStyle(Color.lime) }
-            }.frame(maxWidth: .infinity).frame(height: 198).accessibilityHidden(true)
+        ZStack {
+            shape("body").foregroundStyle(Color(white: 0.36))
+            ForEach(targets, id: \.self) { target in shape(target).foregroundStyle(Color.lime) }
         }
-        .trainingCard()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Targets \(targets.joined(separator: ", "))")
     }
 }
 

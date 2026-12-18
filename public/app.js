@@ -15,7 +15,7 @@ let localRequest = null;
 let invite = takeInvite();
 const localMode = () => Boolean(localRequest);
 const bodyweight = () => S.session?.equipment === 'bodyweight' || S.profile?.profile?.equipment === 'bodyweight';
-const savedLabel = () => localMode() ? 'Saved in this browser' : 'Synced';
+const savedLabel = () => localMode() ? 'Saved in this browser' : hasEntries(activeDraft) ? 'Draft synced' : 'Plan synced';
 const TABS = [['today', 'Today'], ['history', 'History'], ['body', 'Body'], ['setup', 'Setup']];
 
 // ---------- helpers ----------
@@ -53,15 +53,19 @@ const fail = (e) => { if (!(e instanceof AuthError)) toast(e.message); };
 const fmtDate = (s, opts = { weekday: 'short', month: 'short', day: 'numeric' }) => new Date(`${s}T12:00:00`).toLocaleDateString(undefined, opts);
 // Alternate time budgets are temporary. The active plan lives on the server.
 const alternatives = new Map();
-const draftKey = () => `lk:draft:${S.st.today}:${S.session.kind}:${S.minutes}:${S.session.effort}:${S.st.week.done}`;
+const draftKey = () => `lk:draft:${S.st.today}:${S.session.equipment}:${S.session.kind}:${S.minutes}:${S.session.effort}:${S.st.week.done}`;
 let activeDraft = {}, pendingDraft = null, saving = null, polling = false, conflict = false;
 const getDraft = () => activeDraft;
 const hasEntries = draft => Object.values(draft).flat().some(row => row.done || row.w || row.r);
+const canSend = () => S.st.tonal.configured && !bodyweight();
+// Manual tracking is a device choice. Synced entries always take priority over a preview.
+let manualPlan = null, startedAt = null, timerInterval;
+const previewing = () => canSend() && manualPlan !== draftKey() && !hasEntries(activeDraft);
 const editing = () => !modal.hidden || view.inert || document.activeElement?.matches('input,select,textarea,[contenteditable]');
 // WKWebView asks before changing between the private and public origins.
 window.lockInHasUnsavedChanges = () => Boolean(pendingDraft || saving || conflict || writes);
 window.lockInCanNavigate = () => !window.lockInHasUnsavedChanges() && !editing();
-window.lockInWorkoutActive = () => Boolean(S.st?.live?.plan || document.querySelector('details.exercise[open]'));
+window.lockInWorkoutActive = () => Boolean(startedAt || hasEntries(activeDraft));
 function syncLabel(text, warn = false) {
   const el = document.querySelector('#sync-status');
   if (el) { el.textContent = text; el.classList.toggle('warn',warn); }
@@ -70,6 +74,8 @@ function setDraft(draft) {
   activeDraft = draft;
   const startLabel = view.querySelector('.start-label');
   if (startLabel) startLabel.textContent=hasEntries(draft)?'Resume workout':'Start workout';
+  const back = view.querySelector('#back-to-plan');
+  if (back) back.hidden = hasEntries(draft);
   pendingDraft = {day:S.st.today, plan:{kind:S.session.kind, minutes:S.minutes, effort:S.session.effort},draft:structuredClone(draft)};
   syncLabel('Saving…');
   flush().catch(fail);
@@ -151,24 +157,20 @@ async function refresh() { S.kind = null; S.effort = null; S.history = null; awa
 
 // ---------- Today ----------
 const focusAreas = {
-  Core:['Core','abs'], Calves:['Calves','calves'],
-  'Hamstrings and glutes': ['Hams', 'hamstring', 'gluteal'],
-  Quads: ['Quads', 'quadriceps'], Chest: ['Chest', 'chest'], Lats: ['Lats', 'upper-back'],
-  'Upper back': ['Back', 'trapezius', 'upper-back'], Shoulders: ['Shoulders', 'deltoids'],
+  Core:['abs'], Calves:['calves'], 'Hamstrings and glutes':['hamstring','gluteal'],
+  Quads:['quadriceps'], Chest:['chest'], Lats:['upper-back'],
+  'Upper back':['trapezius','upper-back'], Shoulders:['deltoids'],
 };
 function musclePlate(items) {
   const bodyAreas = {bwSquat:'Quads', bwPush:'Chest', bwBridge:'Hamstrings and glutes',bwDog:'Core',
     bwRaise:'Calves',bwAngels:'Shoulders',bwLunge:'Quads',bwBug:'Core',bwStep:'Hamstrings and glutes'};
   const patterns = [...new Set(items.map(i => i.pattern || bodyAreas[i.key]).filter(p => focusAreas[p]))];
-  const active = new Set(patterns.flatMap(p => focusAreas[p].slice(1)));
-  const names = patterns.map(p => focusAreas[p][0]);
+  const active = new Set(patterns.flatMap(p => focusAreas[p]));
   const shapes = Object.entries(anatomy).map(([key, paths]) =>
     vector('path', { d: paths.join(' '), class: active.has(key) ? 'target' : 'base' }));
   const diagram = vector('svg', { viewBox: '0 0 1448 1448', role: 'img',
     'aria-label': 'Main lifts target ' + patterns.join(', ') }, shapes);
-  return h('div', { class: 'plate' },
-    h('div', { class:'eyebrow between row' }, 'Main targets', h('strong', {}, names.join(' · '))),
-    h('div', { class: 'figures' }, diagram));
+  return h('div', { class:'figures' }, diagram);
 }
 
 function weekStrip() {
@@ -187,11 +189,71 @@ function weekStrip() {
 
 function connection() {
   const { configured, status } = S.st.tonal;
-  const state = localMode() ? 'Browser log' : !configured ? 'Manual mode' : !status ? 'Tonal set up' : status.ok ? 'Tonal synced' : 'Sync failed';
+  const state = localMode() ? 'Browser log' : !configured ? 'Manual mode' : !status ? 'Tonal set up' : status.ok ? 'Tonal connected' : 'Sync failed';
   return h('button', { class: 'status eyebrow' + (status?.ok ? ' connected' : ''), onclick: () => show('setup') }, state);
 }
 
-function planCard(items) {
+function leaveManual() {
+  manualPlan = startedAt = null;
+  clearInterval(timerInterval);
+  stopCue();
+}
+
+// Only the explicit timer button starts a clock. Reviewing, saving and opening
+// an existing draft on another device never infer a start time from the plan.
+function manualTimer() {
+  const clock = h('span', {id:'manual-clock', 'aria-label':'Elapsed time'});
+  const toggle = h('button', {class:'link small', onclick:() => {
+    if (startedAt) {
+      startedAt = null;
+      stopCue();
+    } else {
+      manualPlan = draftKey();
+      startedAt = Date.now();
+    }
+    update();
+  }});
+  function tick() {
+    const elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    clock.textContent = Math.floor(elapsed/60) + ':' + String(elapsed%60).padStart(2,'0');
+  }
+  function update() {
+    clearInterval(timerInterval);
+    toggle.textContent = startedAt ? 'Stop timer' : 'Start timer';
+    clock.textContent = '0:00';
+    clock.removeAttribute('role');
+    if (startedAt) {
+      clock.setAttribute('role','timer');
+      tick();
+      timerInterval = setInterval(tick, 1000);
+    }
+  }
+  update();
+  return h('div',{class:'manual-timer row between'},h('div',{class:'row'},icon('clock'),clock),toggle);
+}
+
+function workoutGoal(items) {
+  if (S.session.goal) return S.session.goal;
+  const first = items[0];
+  const name = first.customName || first.name;
+  if (first.aero) return name + ' · ' + first.rounds + ' rounds of ' + first.work + ' seconds.';
+  const weight = first.suggest?.weight;
+  return name + ' · ' + first.sets + ' × ' + first.reps.join('–') + ' reps' + (weight ? ' at ' + weight + ' lb' : '') + '.';
+}
+
+const formatHours = v => v == null ? '—' : Math.floor(Math.round(v * 60) / 60) + 'h ' + String(Math.round(v * 60) % 60).padStart(2, '0') + 'm';
+function planReason(s) {
+  if (s.effort !== s.autoEffort) return s.effort === 'easy' ? 'You chose an easy day.' : 'You chose a working day.';
+  const r = S.st.recovery;
+  const why = s.effortWhy || s.why;
+  if (r?.source === 'oura' && r.level === 'steady' && r.baseline?.ourahours?.usable &&
+      r.hours > 0 && s.effort === 'normal' && !S.st.weightTrend?.fast) {
+    return 'Oura recorded ' + formatHours(r.hours) + ' of sleep. Your median is ' + formatHours(r.baseline.ourahours.median) + '. ' + why;
+  }
+  return why;
+}
+
+function planCard(items, preview) {
   const s = S.session;
   const pick = async patch => {
     if (view.inert || (patch.minutes && patch.minutes === S.minutes)) return;
@@ -206,6 +268,10 @@ function planCard(items) {
       alternatives.set(oldKey,activeDraft);
       setDraft(alternatives.get(draftKey()) || {});
       await flush();
+      if (manualPlan && oldKey !== draftKey()) {
+        leaveManual();
+        manualPlan = draftKey();
+      }
       render();
     } catch (e) {
       if (!pendingDraft) Object.assign(S, previous);
@@ -216,26 +282,35 @@ function planCard(items) {
   const aero = s.kind === 'AERO';
   const duration = seg(S.st.minutes.map(m => [m, m + ' min']), S.minutes, minutes => pick({minutes}));
   const effort = s.effort === 'easy';
-  const canSend = S.st.tonal.configured && !bodyweight();
-  const button = canSend ?
-    h('button', { class:'btn primary launch', onclick:openTonalPush }, 'Send to Tonal', icon('arrow')) :
-    h('button', { class:'btn primary launch', onclick:() => focusNext() }, h('span',{class:'start-label'},hasEntries(getDraft()) ? 'Resume workout' : 'Start workout'), icon('arrow'));
+  duration.setAttribute('aria-label', 'Workout length');
+  const start = () => {
+    manualPlan = draftKey();
+    focusNext();
+  };
+  const trackHere = () => {
+    manualPlan = draftKey();
+    render();
+    view.querySelector('.start-label')?.closest('button').focus({preventScroll:true});
+  };
+  const back = () => {
+    leaveManual();
+    render();
+    view.querySelector('#review-tonal')?.focus({preventScroll:true});
+  };
   const setup = s.benchSetups ? s.benchSetups + ' bench setup' + (s.benchSetups === 1 ? '' : 's') : 'No bench';
   const date = fmtDate(S.st.today, { weekday:'long', month:'short', day:'numeric' });
+  const why = planReason(s);
+  const sets = items.reduce((n,it) => n + (it.sets || 0), 0);
   return h('section', { class:'brief' },
     h('div', { class:'row between date' }, date, connection()),
-    h('button', {class:'sync-state',id:'sync-status',onclick:() => {
-      if (!conflict) return pollLive();
-      if (confirm('Discard unsaved changes on this device and load the workout saved on the other device?')) location.reload();
-    }}, conflict ? 'Conflict · Reload' : pendingDraft ? 'Unsaved · Retry' : savedLabel()),
-    weekStrip(),
-    S.profile && !S.profile.profile.completed && h('button',{class:'link profile-prompt',onclick:editProfile},'Personalize my plan ',icon('arrow')),
     S.st.doneToday && h('p', { class:'eyebrow next-up' }, 'Today logged · Up next'),
     h('h1', {}, s.title),
     h('div', { class:'stats eyebrow' }, h('span',{},icon('clock'), '~' + s.est + ' min'),
-      h('span',{},icon('training'), items.length + ' moves'), !aero && h('span', {},icon('bench'),setup)),
-    aero ? h('div', { class:'plate intervals' }, h('div', { class:'eyebrow' }, 'Aero intervals'),
-      items.map(it => h('div', { class:'rounds' }, h('strong', {}, it.name), h('span',{}, it.aero ? it.rounds + ' × ' + it.work + 's' : it.sets + ' × ' + it.reps.join('–'))))) : musclePlate(items),
+      h('span',{},icon('training'), aero ? items.length + ' moves' : sets + ' sets'), !aero && !bodyweight() && h('span', {},icon('bench'),setup)),
+    h('div', { class:'goal' },
+      !aero && musclePlate(items),
+      h('div', {}, h('div', {class:'eyebrow'}, effort ? 'Easy day goal' : 'Today’s goal'), h('p',{},workoutGoal(items)))),
+    why && h('p',{class:'plan-reason'},why),
     h('div', { class:'controls' },
       h('div', { class:'settings-row' },
         h('div', { class:'duration' }, h('span', { class:'eyebrow' }, 'Duration'), duration),
@@ -248,11 +323,25 @@ function planCard(items) {
       (S.st.recovery?.source || S.st.recovery?.highLoad) && S.st.next.minutes !== S.minutes &&
         h('button', { class:'link small', onclick:() => pick({minutes:S.st.next.minutes, effort:null}) },
           'Use suggested duration · ' + S.st.next.minutes + ' min'),
-      button,
-      canSend && h('button',{class:'quiet-action',onclick:()=>focusNext()},hasEntries(getDraft())?'Resume manual workout':'Log manually')));
+      preview ? [
+        h('button', {id:'review-tonal', class:'btn primary launch', onclick:openTonalPush}, 'Review for Tonal', icon('arrow')),
+        h('button', {id:'manual-track', class:'quiet-action', onclick:trackHere}, 'Track here instead')
+      ] : [
+        h('button', {class:'btn primary launch', onclick:start}, h('span',{class:'start-label'},hasEntries(getDraft()) ? 'Resume workout' : 'Start workout'), icon('arrow')),
+        manualTimer(),
+        canSend() && h('button',{id:'back-to-plan',class:'quiet-action',hidden:hasEntries(activeDraft),onclick:back},'Back to plan')
+      ]),
+    h('div',{class:'row between wrap week-note'},
+      h('span', { class:'small dim' }, S.st.week.done + (S.st.week.done === 1 ? ' session' : ' sessions') + ' this week'),
+      h('button', {class:'sync-state',id:'sync-status',onclick:() => {
+        if (!conflict) return pollLive();
+        if (confirm('Discard unsaved changes on this device and load the workout saved on the other device?')) location.reload();
+      }}, conflict ? 'Conflict · Reload' : pendingDraft ? 'Unsaved · Retry' : savedLabel())),
+    weekStrip(),
+    S.profile && !S.profile.profile.completed && h('button',{class:'link profile-prompt',onclick:editProfile},'Personalize my plan ',icon('arrow')));
 }
 
-function exerciseBlock(block, index, draft) {
+function exerciseBlock(block, index, draft, preview) {
   const { items, superset } = block;
   const it = items[0];
   const info = it.aero ? it.rounds + ' × ' + it.work + 's' : it.sets + ' × ' + it.reps.join('–');
@@ -271,7 +360,8 @@ function exerciseBlock(block, index, draft) {
       h('span', { class:'rep-count' }, superset ? items.length + ' moves' : info), icon('down')),
     h('div', { class:'expand' },
       superset && h('p', { class:'small dim' }, 'Alternate these exercises. Rest after each pair.'),
-      items.map(i => itemCard(i, draft, superset))));
+      items.map(i => itemCard(i, draft, superset, preview))));
+  if (preview) return box;
   const update = () => {
     const total = box.querySelectorAll('.check').length;
     const checked = box.querySelectorAll('.check[aria-pressed="true"]').length;
@@ -310,14 +400,13 @@ function readinessChart(r) {
 function recoveryPanel(full = false) {
   const r = S.st.recovery;
   if (!r || (!S.st.ha.configured && !r.highLoad)) return null;
-  const duration = v => v == null ? '—' : Math.floor(Math.round(v * 60) / 60) + 'h ' + String(Math.round(v * 60) % 60).padStart(2, '0') + 'm';
   const row = (name, value) => h('div', {}, h('dt', {}, name), h('dd', {}, value ?? '—'));
   const baseline = r.baseline || {};
   const comparison = (name, value, key) => {
     const b = baseline[key];
-    if (!b?.usable || value == null || value === 0) return row(name, key === 'ourahours' ? duration(value) : value);
+    if (!b?.usable || value == null || value === 0) return row(name, key === 'ourahours' ? formatHours(value) : value);
     const diff = value - b.median;
-    const format = key === 'ourahours' ? duration : v => String(+v.toFixed(1));
+    const format = key === 'ourahours' ? formatHours : v => String(+v.toFixed(1));
     const change = (diff < 0 ? '−' : diff > 0 ? '+' : '') + format(Math.abs(diff));
     return h('div', {}, h('dt', {}, name), h('dd', {}, format(value),
       h('small', {}, change), full && h('small', {}, format(b.median) + ' median'),
@@ -350,7 +439,7 @@ function recoveryPanel(full = false) {
       'Readiness is up and sleep met your usual duration. Try 45 minutes at an easy effort while readiness is below 70.' :
       'Suggested time · ' + r.suggestedMinutes + ' min'),
     (fallback || (full && [r.withings,r.wakeups,r.bedHours].some(x => x != null))) &&
-      h('dl', {}, row('Withings score', r.withings), row('Wake-ups', r.wakeups), row('Stage total', duration(r.bedHours))),
+      h('dl', {}, row('Withings score', r.withings), row('Wake-ups', r.wakeups), row('Stage total', formatHours(r.bedHours))),
     full ? [
       !r.rebound && h('p', { class:'small' }, r.reason),
       h('p', { class:'small dim' }, primary ? 'Oura supplies today’s sleep estimate. Withings is for comparison.' :
@@ -408,26 +497,23 @@ function loadPanel() {
 
 function renderToday() {
   const s = S.session, draft = getDraft(), items = s.blocks.flatMap(b => b.items);
+  const handoff = S.st.tonal.handoff;
+  if (handoff && !hasEntries(draft)) return tonalHandoff(handoff);
+  const preview = previewing();
   const first = S.st.patterns.every(p => p.days === null);
-  const effortWhy = s.effortWhy;
-  const count = S.st.week.done;
   const description = first && s.kind === 'LIFT' && s.why.startsWith('Nothing logged') ?
     'Your first session sets a baseline. Future workouts use your log to rotate muscle groups.' : s.why;
   return h('div', { class:'dashboard' },
-    planCard(items),
+    planCard(items, preview),
     h('section', { class:'workout' },
       S.st.weightTrend?.fast && h('p', { class:'card warn' }, 'Weight is down ' + S.st.weightTrend.pctPerWeek + '% in a week. All-out sets are off.'),
       nudgeCards(),
       h('div', { class:'program' },
-        h('div', { class:'row between eyebrow program-head' }, 'Workout', h('span', {}, s.blocks.length + ' blocks · ' + items.length + ' moves')),
-        s.blocks.map((b,i) => exerciseBlock(b,i,draft))),
-      h('div', { class:'notes' },
-        h('div', { class:'row between' }, h('span', { class:'eyebrow' }, s.effortLabel || (s.kind==='AERO'?'Cardio day':s.effort==='easy'?'Easy day':'Working day')),
-          h('span', { class:'small dim' }, count + (count === 1 ? ' session' : ' sessions') + ' this week')),
-        h('p', {}, [effortWhy, s.effortHow].filter(Boolean).join(' ') || description),
-        s.effortHow && h('details', { class:'reason' }, h('summary', {}, 'Why this workout?', icon('down')), h('p', {}, description))),
-      recoveryPanel(),
-      h('button', { class:'btn log', onclick:logSession }, icon('check'), 'Log session'),
+        h('div', { class:'row between eyebrow program-head' }, preview ? 'Plan' : 'Manual log', h('span', {}, s.blocks.length + ' blocks · ' + items.length + ' moves')),
+        s.blocks.map((b,i) => exerciseBlock(b,i,draft,preview))),
+      !preview && h('button', { class:'btn log', onclick:logSession }, icon('check'), 'Log session'),
+      h('details', { class:'reason notes' }, h('summary', {}, 'Why this workout?', icon('down')),
+        h('p', {}, description), s.effortHow && h('p', {}, s.effortHow), recoveryPanel()),
       weeklyCoach(true)));
 }
 
@@ -515,12 +601,12 @@ function setRows(it, draft) {
   }));
 }
 
-function itemCard(it, draft, superset) {
+function itemCard(it, draft, superset, preview) {
   const mmss = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
   const tags = [it.modeLabel && h('span', { class: 'tag mode' }, it.modeLabel), it.bench && h('span', { class: 'tag' }, `Bench: ${it.bench}`), !it.aero && h('span', { class: 'tag' }, `${superset?'After pair':'Rest'} ${mmss(it.rest)}`), it.straps && h('span', { class: 'tag' }, 'Pilates straps'), it.perSide && h('span', { class: 'tag' }, 'Each side')];
   if (it.aero) {
     const done = !!draft[it.id]?.done;
-    const btn = h('button', { type: 'button', class: 'check wide', 'aria-pressed': String(done), onclick: () => {
+    const btn = !preview && h('button', { type: 'button', class: 'check wide', 'aria-pressed': String(done), onclick: () => {
       const next = btn.getAttribute('aria-pressed') !== 'true';
       draft[it.id] = { done: next }; setDraft(draft); btn.setAttribute('aria-pressed', String(next)); btn.textContent = next ? '✓ Done' : 'Mark done'; afterSet(it,0,next);
     } }, done ? '✓ Done' : 'Mark done');
@@ -537,7 +623,7 @@ function itemCard(it, draft, superset) {
     it.warmup && h('p', { class: 'small dim', style: 'margin-top:8px' }, `Warm up first: ${it.warmup.map((w) => `${w.weight ? `${w.weight} lb` : `${w.pct}%`} × ${w.reps}`).join(', then ')}.`),
     it.target && h('p', { class: `small${it.suggest?.move === 'down' ? ' warn' : ''}`, style: 'margin-top:8px' }, it.suggest ? { up: '↑ ', down: '↓ ', hold: '→ ' }[it.suggest.move] : '', it.target),
     it.last && h('p', { class: 'small dim', style: 'margin-top:2px' }, `Last time (${fmtDate(it.last.date, { month: 'short', day: 'numeric' })}): ${it.last.sets.map((s) => s.weight==null ? s.reps+' reps' : `${s.weight}×${s.reps}`).join(', ')}`),
-    setRows(it, draft),
+    !preview && setRows(it, draft),
     it.alts?.length ? h('button', { type: 'button', class: 'link', style: 'margin-top:12px', onclick: () => openSwap(it) }, 'Swap this exercise') : null);
 }
 
@@ -638,6 +724,7 @@ async function saveSession() {
     await flush();
     const result=await api('/api/log',{day:S.st.today,revision:S.st.live.revision,kind:S.session.kind,minutes:S.minutes,effort:S.session.effort,sets});
     saved = true;
+    leaveManual();
     alternatives.clear();
     activeDraft={};
     await refresh();
@@ -682,7 +769,7 @@ function showSheet(label, ...children) {
   close.focus();
 }
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && !modal.hidden) closeSheet();
+  if (e.key === 'Escape' && !modal.hidden && !modal.querySelector('[aria-busy=true]')) closeSheet();
 });
 
 async function openLibrary() {
@@ -699,30 +786,165 @@ async function openLibrary() {
   } catch(e) { rows.textContent = e.message; }
 }
 
+function tonalHandoff(handoff) {
+  const result = handoff.status === 'completed' && handoff.result;
+  const feedback = h('p',{id:'tonal-feedback',class:'small dim',role:'status'});
+  const dismiss = h('button',{id:'dismiss-tonal',class:result?'btn primary launch':'quiet-action',onclick:() => update('dismiss')},
+    result ? 'See next plan' : 'Back to planning');
+
+  async function update(action) {
+    if (view.inert) return;
+    const checking = action === 'sync';
+    feedback.classList.remove('warn');
+    feedback.textContent = checking ? 'Checking Tonal…' : 'Loading plan…';
+    view.inert = tabsEl.inert = true;
+    try {
+      await api('/api/tonal/' + action, checking ? {} : {key:handoff.key});
+      await refresh();
+      render();
+      const current = S.st.tonal.handoff;
+      const status = view.querySelector('#tonal-feedback');
+      if (checking && status && current?.key === handoff.key && current.status === 'sent') {
+        status.textContent = 'No new results yet. Check again after you finish on Tonal.';
+      } else {
+        window.scrollTo(0, 0);
+      }
+    } catch (e) {
+      if (e instanceof AuthError) return;
+      feedback.classList.add('warn');
+      feedback.textContent = (checking ? 'Couldn’t check results. ' : 'Couldn’t load the plan. ') + e.message;
+    } finally {
+      view.inert = tabsEl.inert = false;
+    }
+  }
+
+  const header = h('div',{class:'row between date'},result ? 'Imported from Tonal' : 'Saved to Tonal',connection());
+  if (result) {
+    const metrics = [result.sets + (result.sets === 1 ? ' set' : ' sets')];
+    if (result.minutes) metrics.push(result.minutes + ' min');
+    metrics.push('Saved to History');
+    return h('section',{id:'tonal-handoff',class:'brief'},
+      header,
+      h('h1',{},result.headline),
+      h('p',{class:'dim'},metrics.join(' · ')),
+      h('div',{class:'card result-detail'},
+        h('div',{class:'eyebrow'},handoff.workout),
+        h('p',{},result.detail),
+        result.next && h('div',{class:'coach-next'},h('div',{class:'eyebrow'},'Next time'),h('p',{},result.next))),
+      feedback, dismiss,
+      h('button',{class:'quiet-action',onclick:() => show('history')},'View history'));
+  }
+  return h('section',{id:'tonal-handoff',class:'brief'},
+    header,
+    h('h1',{},'Ready on Tonal'),
+    h('p',{},'On your trainer, open ',h('strong',{},'Custom'),' and select this workout.'),
+    h('div',{class:'card trainer-card'},
+      h('img',{src:'trainer.png',alt:''}),
+      h('div',{},h('strong',{},handoff.title),h('p',{class:'dim'},handoff.workout + ' · ' + handoff.minutes + ' min'))),
+    h('h3',{},'Tonal records your sets.'),
+    h('p',{class:'dim'},handoff.autoSync ?
+      'You can close Lock In. Your results will appear here after the next sync.' :
+      'Come back here when you finish to bring your results into History.'),
+    feedback,
+    h('button',{id:'check-tonal',class:'btn primary launch',onclick:() => update('sync')},'Check for results'),
+    dismiss,
+    h('p',{class:'small dim dismiss-note'},'Going back hides this screen on all devices. Your workout stays on Tonal.'));
+}
+
+function reviewPrescription(it) {
+  if (it.aero) return it.rounds + ' rounds · ' + it.work + 's on, ' + it.rest + 's off';
+  const sets = it.sets + ' × ' + it.reps.join('–') + ' reps' + (it.perSide ? ' each side' : '');
+  const warmup = it.warmup?.length ? it.warmup.length + (it.warmup.length === 1 ? ' warmup' : ' warmups') : null;
+  return [warmup,sets,it.modeLabel,it.bench].filter(Boolean).join(' · ');
+}
+
 async function openTonalPush() {
-  const {kind,effort} = S.session;
+  if (view.inert || !previewing() || S.st.tonal.handoff) return;
+  const {kind,effort,blocks} = S.session;
   const minutes = S.minutes;
-  const status = h('p',{class:'small dim'},'Checking your Tonal library…');
-  showSheet('Review workout',status);
+  const status = h('p',{class:'small dim',role:'status'},'Checking your Tonal library…');
+  showSheet('Review for Tonal',status);
   try {
     await flush();
+    if (!status.isConnected) return;
+    const day = S.st.today, revision = S.st.live.revision;
     const p = await api(`/api/tonal/preview?kind=${kind}&minutes=${minutes}&effort=${effort || 'normal'}`);
     if (!status.isConnected) return;
-    const reviewed = Object.fromEntries(p.items.map(i => [i.key,i.match?.id]));
-    const ready = p.items.every(i => i.match?.exact) && new Set(Object.values(reviewed).map(String)).size === p.items.length;
-    const rows = p.items.map(i => h('div',{class:'catalog-row row between'},i.match?.exact ? i.match.name : i.name,
-      !i.match?.exact ? h('span',{class:'warn'},'Unavailable') : i.match.custom && h('span',{class:'tag mode'},'Custom')));
-    status.textContent = ready ? 'Tonal sets your resistance. Open Custom on the trainer after sending.' :
-      'This plan has unavailable or duplicate moves. Create the missing move in Tonal under Custom → Moves, or swap the exercise in Today. Nothing was sent.';
-    const send = h('button',{class:'btn primary grow',disabled:!ready,onclick:async () => {
-      send.disabled=true;
+    const matches = new Map(p.items.map(i => [i.key, i.match]));
+    const reviewed = Object.fromEntries(p.items.map(i => [i.key, i.match?.id]));
+    const ids = Object.values(reviewed).map(String);
+    // A long Aero session can deliberately repeat a timed move in later blocks.
+    const keys = new Set(blocks.flatMap(b => b.items.map(i => i.key)));
+    const changed = p.items.some(item => !keys.has(item.key));
+    let ready = !changed && keys.size > 0;
+    const rows = blocks.flatMap((block,b) => block.items.map((it,i) => {
+      const match = matches.get(it.key);
+      const issue = !match?.exact || match.id == null ? 'Unavailable' :
+        ids.indexOf(String(match.id)) !== ids.lastIndexOf(String(match.id)) ? 'Duplicate move' : '';
+      if (issue) ready = false;
+      const number = String(b + 1) + (block.superset ? String.fromCharCode(65+i) : '');
+      return h('li',{class:'catalog-row tonal-move'},
+        h('span',{class:'block-no'},number),
+        h('div',{},h('strong',{},match?.exact ? match.name : it.customName || it.name),
+          h('p',{class:'dim'},reviewPrescription(it)),
+          issue && h('span',{class:'warn'},issue)),
+        issue && it.alts?.length > 0 && h('button',{class:'link small',onclick:() => openSwap(it)},'Swap'));
+    }));
+    const edit = h('button',{class:'quiet-action',onclick:closeSheet},'Edit plan');
+    const send = h('button',{id:'save-tonal',class:'btn primary wide-action',disabled:!ready,onclick:save},'Save to Tonal');
+    status.textContent = changed ? 'Your plan changed. Return to Today and review it again.' :
+      ready ? 'Start this workout and set resistance on your trainer under Custom.' :
+      'Swap flagged moves or add missing ones under Custom → Moves in the Tonal app. Then review again.';
+    if (!ready) status.classList.add('warn');
+    showSheet(p.title, h('ol',{class:'catalog tonal-list',tabindex:'0','aria-label':'Exercises in order'},rows), status, send, edit);
+
+    async function save() {
+      if (!ready || send.disabled || !send.isConnected) return;
+      const dialog = send.closest('[role=dialog]');
+      const close = dialog.querySelector('.square');
+      send.disabled = edit.disabled = close.disabled = true;
+      dialog.setAttribute('aria-busy','true');
+      send.textContent = 'Saving…';
       try {
-        const r=await api('/api/tonal/push',{kind,minutes,effort,reviewed});
-        closeSheet(); toast('Sent “' + r.title + '”. Open Custom on your Tonal.');
-      } catch(e) { status.textContent=e.message; }
-    }},'Send to Tonal');
-    showSheet(p.title,status,h('div',{class:'catalog'},rows),h('div',{class:'actions'},h('button',{class:'btn grow',onclick:closeSheet},'Cancel'),send));
-  } catch(e) { status.textContent=e.message; }
+        const saved = await api('/api/tonal/push',{kind,minutes,effort,reviewed,day,revision});
+        if (!send.isConnected) return;
+        // Keep a confirmed save visible even if the follow-up refresh goes offline.
+        S.st.tonal.handoff = saved.handoff;
+        leaveManual();
+        closeSheet();
+        render();
+        window.scrollTo(0,0);
+        view.inert = tabsEl.inert = true;
+        try {
+          await refresh();
+          render();
+        } catch (e) { fail(e); }
+        finally { view.inert = tabsEl.inert = false; }
+      } catch (e) {
+        if (!send.isConnected) return;
+        // A lost response may follow a successful save. Read before allowing another review.
+        try {
+          await refresh();
+          if (!send.isConnected) return;
+          render();
+          if (S.st.tonal.handoff) {
+            closeSheet();
+            window.scrollTo(0,0);
+            return;
+          }
+        } catch { /* Keep the original error and do not retry the write. */ }
+        send.remove();
+        edit.disabled = close.disabled = false;
+        dialog.removeAttribute('aria-busy');
+        status.classList.add('warn');
+        status.textContent = e.status ? e.message : 'Save unconfirmed. Check Custom on Tonal before trying again.';
+        edit.focus();
+      }
+    }
+  } catch (e) {
+    status.classList.add('warn');
+    status.textContent=e.message;
+  }
 }
 
 function editProfile(first=false) {
@@ -1046,7 +1268,7 @@ function clearSession() {
   clearTimeout(importTimer);
   clearTimeout(toastTimer);
   toastEl.hidden=true; toastEl.replaceChildren();
-  stopCue();
+  leaveManual();
   S.st = S.session = S.profile = S.history = S.strength = null;
   S.tab='today';
   conflict=false;
@@ -1106,6 +1328,8 @@ function renderLogin(paired) {
 
 function render() {
   stopCue();
+  clearInterval(timerInterval);
+  if (manualPlan && (manualPlan !== draftKey() || (S.st.tonal.handoff && !hasEntries(activeDraft)))) leaveManual();
   tabsEl.classList.toggle('local',localMode());
   const tabs = TABS.filter(([id]) => !localMode() || id!=='body');
   tabsEl.replaceChildren(brand(), ...tabs.map(([id, label]) => h('button', { type: 'button', 'aria-current': S.tab === id ? 'page' : null, onclick: () => show(id) }, icon(id), label)));

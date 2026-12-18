@@ -10,6 +10,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
+import { startMock, MOVEMENTS } from '../test/mock.js';
 
 const { JSDOM } = createRequire(import.meta.url)('jsdom');
 const host = '127.0.0.1';
@@ -20,9 +21,16 @@ await new Promise(resolve=>probe.close(resolve));
 const dir = mkdtempSync(tmpdir()+'/lock-in-web-');
 const env = {PATH:process.env.PATH, PORT:port, DATA_DIR:dir, LOCKIN_PAIRING:'1', LOCKIN_PUBLIC_ORIGIN:'https://gym.example.org',
   LOCKIN_HOST:host, TONAL_SYNC_HOURS:0, TZ:'America/Los_Angeles'};
+const trainer = process.argv.includes('--tonal') ? await startMock() : null;
+if (trainer) {
+  const base = 'http://127.0.0.1:' + trainer.port;
+  Object.assign(env, {TONAL_API_BASE:base, TONAL_AUTH_BASE:base, TONAL_DELAY_MS:0,
+    TONAL_EMAIL:'test@example.invalid', TONAL_PASSWORD:'pw'});
+}
 const server = spawn(process.execPath,['server.js'],{env,stdio:['ignore','pipe','inherit']});
 const ready = Promise.race([once(server.stdout,'data'),once(server,'exit').then(()=>null)]);
 const request = fetch;
+let loseReply=false;
 let cookie='', pairingCode='', page=0, simulateImport=false, importChecks=0;
 const requests=[];
 const intervals=[];
@@ -63,6 +71,10 @@ async function openPage(hash='', storage=[]) {
       return Response.json({count:24});
     }
     const res=await request('http://'+host+':'+port+path,{...args,headers:{...args.headers,cookie}});
+    if (loseReply && path==='/api/tonal/push' && res.ok) {
+      loseReply=false;
+      throw new Error('Simulated loss of the server response');
+    }
     if (res.headers.get('set-cookie')) cookie=res.headers.get('set-cookie').split(';')[0];
     if (path==='/api/profiles') pairingCode=(await res.clone().json()).code;
     if (simulateImport && path==='/api/profile') {
@@ -91,9 +103,76 @@ function input(selector,value) {
   el.dispatchEvent(new Event('input',{bubbles:true}));
 }
 
-try {
-  assert.ok(await ready,'Test server failed to start');
+async function connectedFlow() {
+  const code=execFileSync(process.execPath,['src/pairing.js'],{env,encoding:'utf8'}).match(/[0-9]{8}/)[0];
+  await openPage('#pair='+code);
+  await click('Confirm pairing');
+  await until(()=>document.querySelector('[name=minutes]'));
+  input('[name=minutes]',20);
+  await click('Build my plan');
+  await until(()=>button('Review for Tonal'));
+  assert.ok(document.querySelector('.goal'));
+  assert.ok(!window.lockInWorkoutActive() && !document.querySelector('.check'));
+
+  await click('Track here instead');
+  assert.ok(!window.lockInWorkoutActive());
+  await click('Start timer');
+  assert.ok(window.lockInWorkoutActive());
+  await click('Stop timer');
+  await click('Back to plan');
+  await click('Easy day');
+  await until(()=>document.querySelector('.switch')?.getAttribute('aria-pressed')==='true');
+  await click('Easy day');
+  await until(()=>document.querySelector('.switch')?.getAttribute('aria-pressed')==='false');
+  await click('45 min');
+  await click('Aero instead');
+  await click('Review for Tonal');
+  await until(()=>button('Save to Tonal') && !button('Save to Tonal').disabled);
+  assert.equal(document.querySelectorAll('.tonal-move').length,7); // Aero Pull twice
+  await click('Edit plan');
+  await click('Lift instead');
+  await click('20 min');
+  await click('Review for Tonal');
+  await until(()=>button('Save to Tonal') && !button('Save to Tonal').disabled);
+  assert.equal(document.querySelectorAll('.tonal-move').length,3);
+  loseReply=true;
+  const save=button('Save to Tonal');
+  save.click();
+  save.click();
+  await until(()=>document.querySelector('#tonal-handoff'));
+  assert.equal(trainer.state.created.length,1);
+  assert.equal(loseReply,false);
+  const {title,sets} = trainer.state.created[0];
+  assert.ok(text('#tonal-handoff').includes(title));
+  assert.equal(requests.filter(path=>path==='/api/tonal/push').length,1);
+  assert.ok(!window.lockInWorkoutActive() && !document.querySelector('.check'));
+
   await openPage();
+  await until(()=>text('#tonal-handoff').includes(title));
+  trainer.state.history=[];
+  await click('Check for results');
+  await until(()=>text('#tonal-feedback').includes('No new results yet.'));
+  delete trainer.state.history;
+  trainer.state.workoutTitle=title;
+  const press=MOVEMENTS.find(m=>m.name==='Incline Chest Press');
+  trainer.state.workoutSets=sets.filter(s=>!s.warmUp).map(s=>({
+    movementId:s.movementId,avgWeight:40,repCount:s.movementId===press.id?12:8,
+  }));
+  await click('Check for results');
+  await until(()=>text('.coach-next').includes('42 lb'));
+  assert.match(text('#tonal-handoff'),/Incline Chest Press/);
+  await click('See next plan');
+  await until(()=>button('Review for Tonal'));
+  await click('History');
+  await until(()=>text().includes(title));
+  console.log('Passed manual clock, Aero review, save retry protection, re-opening, result sync and dismissal.');
+}
+
+async function firstRun() {
+  await openPage();
+  assert.match(text(),/How do you want to start/);
+  assert.ok(button('Use my existing log') && button('Start fresh'));
+  await click('Try a sample workout');
   assert.match(text(),/How much time/);
   await click('60 min');
   assert.match(text(),/Chest Supported Reverse Fly/);
@@ -215,6 +294,11 @@ try {
   await click('Setup');
   assert.doesNotMatch(text(),/Invite someone/);
   console.log('Passed separate log and restricted owner controls.');
+}
+try {
+  assert.ok(await ready,'Test server failed to start');
+  if (trainer) await connectedFlow();
+  else await firstRun();
 } catch(error) {
   console.error(error);
   process.exitCode=1;
@@ -223,6 +307,7 @@ try {
     server.kill('SIGTERM');
     await once(server,'exit');
   }
+  trainer?.close();
   rmSync(dir,{recursive:true,force:true});
   process.exit(process.exitCode||0);
 }

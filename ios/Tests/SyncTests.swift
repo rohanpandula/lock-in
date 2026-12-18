@@ -59,6 +59,33 @@ struct LockAPIError: Error { let status: Int }
     print("Health zone overlap, date boundaries, outliers, server timezone and daily widget expiry passed")
     let first = TrainingStore()
     await first.activate()
+    // Saving a template, even with a lost HTTP acknowledgement, must not
+    // create a Live Activity. Other devices pick up and dismiss the same card.
+    struct Preview: Decodable {
+        struct Item: Decodable {
+            struct Match: Decodable { let id: String }
+            let key: String
+            let match: Match
+        }
+        let items: [Item]
+        let title: String
+    }
+    let plan = first.workout!.plan
+    let todayBeforeSave = first.live!
+    assert(first.canReviewTonal && first.workout?.goal != nil)
+    let preview: Preview = try await first.api.get("/api/tonal/preview?\(plan.query)")
+    let reviewed = Dictionary(uniqueKeysWithValues: preview.items.map { ($0.key,$0.match.id) })
+    first.api.lostReply = true
+    let savedTitle = try await first.saveToTonal(plan:plan,day:todayBeforeSave.day,revision:todayBeforeSave.revision,reviewed:reviewed)
+    assert(savedTitle == preview.title && first.idleHandoff?.title == savedTitle)
+    assert(!first.canReviewTonal && !first.tracking && first.activitySnapshot == nil)
+    let secondDevice = TrainingStore()
+    await secondDevice.activate()
+    assert(secondDevice.idleHandoff == first.idleHandoff && secondDevice.idleHandoff?.status == "sent")
+    try await secondDevice.updateHandoff(key:secondDevice.idleHandoff!.key,dismiss:true)
+    await first.poll(force:true)
+    assert(first.idleHandoff == nil && first.canReviewTonal && first.live?.revision == todayBeforeSave.revision)
+    print("Tonal approval, lost response, cross-device dismissal and idle timer passed")
     let item = first.workout!.exercises[0]
     let initial = first.live
     first.focusBlock(0)

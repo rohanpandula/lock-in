@@ -105,6 +105,11 @@ struct DraftBackup: Codable {
             }
     }
     var tonalConfigured: Bool { dashboard?.tonal.configured ?? false }
+    var hasPhoneWorkout: Bool { tracking || live?.started == true }
+    var idleHandoff: TonalHandoff? { hasPhoneWorkout ? nil : dashboard?.tonal.handoff }
+    var canReviewTonal: Bool {
+        tonalConfigured && workout?.isBodyweight == false && !hasPhoneWorkout && idleHandoff == nil
+    }
     var hasPendingEdits: Bool { dirty || saving || conflict }
     var syncText: String {
         if conflict { return "Review edits" }
@@ -403,6 +408,73 @@ struct DraftBackup: Codable {
             offline = false
         } catch { report(error) }
     }
+    func saveToTonal(plan: Plan, day: String, revision: Int, reviewed: [String:String]) async throws -> String {
+        struct Push: Encodable {
+            let kind, effort, day: String
+            let minutes, revision: Int
+            let reviewed: [String:String]
+        }
+        struct Receipt: Decodable {
+            let title: String
+            let handoff: TonalHandoff?
+        }
+        guard paired, canReviewTonal, !busy, !hasPendingEdits, workout?.plan == plan,
+              live?.revision == revision, live?.day == day, !reviewed.isEmpty else {
+            throw TrainingIssue("Your plan changed. Review today’s workout again.")
+        }
+        busy = true
+        editID += 1 // Ignore any outstanding reads from before the approval.
+        defer { busy = false }
+        let id = sessionID
+        do {
+            let body = Push(kind: plan.kind, effort: plan.effort, day: day, minutes: plan.minutes,
+                            revision: revision, reviewed: reviewed)
+            let receipt: Receipt = try await api.post("/api/tonal/push", body)
+            guard id == sessionID else { throw CancellationError() }
+            // Keep the receipt visible even if connectivity drops during refresh.
+            dashboard?.tonal.handoff = receipt.handoff
+            result = nil
+            await refresh()
+            return receipt.title
+        } catch {
+            guard id == sessionID else { throw CancellationError() }
+            if (error as? LockAPIError)?.status == 401 { report(error) }
+            else {
+                // A lost reply may follow a successful save. Never retry the send.
+                await refresh()
+                if let receipt = idleHandoff { return receipt.title }
+            }
+            throw error
+        }
+    }
+
+    func updateHandoff(key: String, dismiss: Bool) async throws {
+        guard paired, !busy, !hasPendingEdits, idleHandoff?.key == key else { return }
+        busy = true
+        editID += 1
+        defer { busy = false }
+        let id = sessionID
+        do {
+            if dismiss {
+                let _: Ack = try await api.post("/api/tonal/dismiss", ["key": key])
+                guard id == sessionID else { throw CancellationError() }
+                dashboard?.tonal.handoff = nil
+            } else {
+                let _: Ack = try await api.post("/api/tonal/sync", [String:String]())
+            }
+        } catch {
+            guard id == sessionID else { throw CancellationError() }
+            if (error as? LockAPIError)?.status == 401 { report(error) }
+            else { await refresh() }
+            throw error
+        }
+        guard id == sessionID else { throw CancellationError() }
+        // A successful sync can have imported an unrelated session. Only the
+        // server's matched receipt moves Today into its completed state.
+        await refresh()
+        if offline { throw TrainingIssue("Reconnect to check for your results.") }
+    }
+
     func modify<T: Encodable>(_ path: String, _ body: T) async {
         guard await begin() else { return }
         defer { busy = false }
@@ -466,11 +538,13 @@ extension TrainingStore {
         guard paired, let state = dashboard, let workout else { return }
         let recovery = state.recovery
         let hint = recovery.level == "tired" ? "Easy day" : recovery.level == "steady" ? "Steady" : nil
+        let sent = idleHandoff.flatMap { $0.completion == nil ? $0 : nil }
         let snapshot = WidgetSnapshot(updated: Date(), recovery: hint,
             readiness: recovery.readiness.map { Int($0.rounded()) },
-            kind: workout.kind, minutes: workout.minutes, title: workout.title, weekDone: state.week.done,
-            doneToday: state.doneToday, weekStart: state.week.start, activeDays: state.week.sessions.map(\.date),
-            today: state.today)
+            kind: workout.kind, minutes: sent?.minutes ?? workout.minutes,
+            title: sent == nil ? workout.title : "Ready on Tonal", weekDone: state.week.done,
+            doneToday: sent == nil && state.doneToday, weekStart: state.week.start,
+            activeDays: state.week.sessions.map(\.date), today: state.today, onTonal: sent != nil)
         WidgetSnapshot.save(snapshot)
     }
 }

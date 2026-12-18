@@ -82,11 +82,21 @@ struct TodayScreen: View {
     @State private var review: Plan?
     @State private var replacement: Plan?
     @State private var changing = false
-    @ScaledMetric(relativeTo: .headline) private var weekWidth: CGFloat = 204
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var phoneStart: PhoneStart?
+
+    private struct PhoneStart: Identifiable {
+        let id: String
+        let plan: Plan
+        let index: Int
+    }
 
     var body: some View {
         Group {
-            if let workout = store.workout {
+            if let receipt = store.idleHandoff {
+                TonalHandoffScreen(receipt: receipt)
+                    .id(receipt.key + receipt.status)
+            } else if let workout = store.workout {
                 TrainingPanes(spacing: 22) { _ in
                     briefing(workout)
                 } secondary: { _ in
@@ -124,6 +134,16 @@ struct TodayScreen: View {
         .onChange(of: store.resumeWorkout, initial: true) { _, _ in resumeIfRequested() }
         .onChange(of: store.workout != nil) { _, _ in resumeIfRequested() }
         .onChange(of: changing) { _, _ in resumeIfRequested() }
+        .alert(item: $phoneStart) { request in
+            Alert(title: Text("Track this workout on your phone?"),
+                  message: Text("Log your sets here. Starting the timer can show a Live Activity on your Lock Screen. Nothing will be sent to Tonal."),
+                  primaryButton: .default(Text("Start phone timer")) {
+                      guard let workout = store.workout, workout.plan == request.plan,
+                            workout.blocks.indices.contains(request.index),
+                            workout.blocks[request.index].id == request.id else { return }
+                      start(request.index)
+                  }, secondaryButton: .cancel(Text("Back to plan")))
+        }
         .confirmationDialog("Replace the current workout on all devices?", isPresented: $changing, titleVisibility: .visible) {
             Button("Replace workout", role: .destructive) {
                 if let plan = replacement { Task { await store.change(to: plan) } }
@@ -142,6 +162,18 @@ struct TodayScreen: View {
         store.resumeWorkout = false
     }
 
+    private func track(_ workout: Workout, from block: Int? = nil) {
+        let index = block ?? (store.tracking ? store.activeBlock : workout.blocks.firstIndex { block in
+            block.items.contains { item in store.live?.rows(for: item).contains { !$0.done } ?? true }
+        } ?? 0)
+        guard workout.blocks.indices.contains(index) else { return }
+        if store.canReviewTonal {
+            phoneStart = PhoneStart(id: workout.blocks[index].id, plan: workout.plan, index: index)
+        } else {
+            start(index)
+        }
+    }
+
     private func start(_ index: Int) {
         guard !training, !store.busy, !store.conflict else { return }
         store.startTracking(index)
@@ -153,52 +185,47 @@ struct TodayScreen: View {
 
     private func choose(_ plan: Plan) {
         guard store.workout?.plan != plan else { return }
-        if store.live?.started == true {
+        if store.hasPhoneWorkout {
             replacement = plan
             changing = true
         } else { Task { await store.change(to: plan) } }
     }
 
     private func briefing(_ workout: Workout) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
-            TrainingLine {
-                Wordmark()
-            } trailing: {
-                HStack(spacing: 6) {
-                    Circle().fill(store.offline ? Color.orange : .lime).frame(width: 6, height: 6)
-                    Text(store.syncText).kicker()
-                }.accessibilityElement(children: .combine)
-            }
-            if let state = store.dashboard {
-                ViewThatFits(in: .horizontal) {
-                    WeekStrip(day: state.today, week: state.week).frame(minWidth: weekWidth)
-                    ScrollView(.horizontal) {
-                        WeekStrip(day: state.today, week: state.week).frame(width: weekWidth)
-                    }
-                }
-            }
+        VStack(alignment: .leading, spacing: 16) {
+            TodayHeader()
             if store.result != nil {
                 Label("Workout saved to History", systemImage: "checkmark.circle.fill")
                     .font(.callout.weight(.medium)).foregroundStyle(Color.lime)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                if store.dashboard?.doneToday == true { Text("Up next").kicker() }
-                Text(workout.title).font(.system(.largeTitle, design: .default, weight: .bold))
-                    .tracking(-1.2).fixedSize(horizontal: false, vertical: true)
-                Text("~\(workout.est) min  ·  \(workout.exercises.count) exercises  ·  \(workout.isBodyweight ? "Bodyweight" : workout.benchSetups == 0 ? "No bench" : "\(workout.benchSetups) bench setup\(workout.benchSetups == 1 ? "" : "s")")")
-                    .kicker().fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                if store.hasPhoneWorkout { Text("Phone workout").kicker() }
+                else if store.dashboard?.doneToday == true { Text("Up next").kicker() }
+                Text(workout.title).font(.largeTitle.bold()).tracking(-1.2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(workout.planSummary).font(.subheadline.monospacedDigit()).foregroundStyle(Color.muted)
             }
-            if workout.isBodyweight {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("No equipment needed", systemImage: "figure.strengthtraining.functional")
-                        .font(.headline).foregroundStyle(Color.lime)
-                    Text("\(workout.count) sets · \(workout.blocks.count) blocks").kicker()
-                    Text(workout.exercises.map(\.displayName).joined(separator: " · ")).font(.subheadline)
+            if let goal = workout.goal {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                    : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    if workout.kind == "LIFT", !workout.isBodyweight {
+                        MuscleMap(workout: workout).frame(width: 106, height: 110)
+                    }
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("Today’s goal").font(.subheadline.bold()).foregroundStyle(Color.lime)
+                        Text(goal).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                    }
                 }.trainingCard()
-            } else if workout.kind == "LIFT" {
-                MuscleMap(workout: workout)
-            } else {
+            } else if workout.kind == "AERO" {
                 IntervalSummary(workout: workout)
+            } else if !workout.isBodyweight {
+                MuscleMap(workout: workout).frame(maxWidth: .infinity).frame(height: 124)
+            }
+            if let state = store.dashboard {
+                Text(workout.effortReason(state.recovery))
+                    .font(.subheadline).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
             }
             controls(workout)
         }
@@ -208,8 +235,7 @@ struct TodayScreen: View {
         let kind = workout.kind
         let aero = kind == "AERO"
         let easy = workout.effort == "easy"
-        let started = store.live?.started == true || store.tracking
-        return VStack(spacing: 13) {
+        return VStack(spacing: 9) {
             TrainingLine {
                 Text("Duration").kicker()
             } trailing: {
@@ -250,14 +276,24 @@ struct TodayScreen: View {
                 }
             }
             .disabled(store.hasPendingEdits)
-            Button {
-                let index = workout.blocks.firstIndex { block in
-                    block.items.contains { item in store.live?.rows(for: item).contains { !$0.done } ?? true }
-                } ?? 0
-                start(store.tracking ? store.activeBlock : index)
-            } label: {
-                HStack { Text(started ? "Resume workout" : "Start workout"); Image(systemName: "arrow.right") }
-            }.buttonStyle(LimeButton())
+            if store.canReviewTonal {
+                Button {
+                    review = workout.plan
+                } label: {
+                    HStack { Text("Review for Tonal"); Image(systemName: "arrow.right") }
+                }.buttonStyle(LimeButton())
+                    .disabled(store.hasPendingEdits || store.offline)
+                Button("Track on phone instead") { track(workout) }
+                    .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityHint("Opens a confirmation before starting the phone timer.")
+            } else {
+                Button { track(workout) } label: {
+                    HStack {
+                        Text(store.hasPhoneWorkout ? "Resume workout" : "Start workout")
+                        Image(systemName: "arrow.right")
+                    }
+                }.buttonStyle(LimeButton())
+            }
             if let startedAt = store.workoutStartedAt {
                 TrainingLine {
                     Label {
@@ -269,14 +305,6 @@ struct TodayScreen: View {
                         .frame(minHeight: 44)
                         .accessibilityHint("Keeps your draft without logging a workout.")
                 }
-            }
-            if store.tonalConfigured && !workout.isBodyweight {
-                Button {
-                    review = workout.plan
-                } label: {
-                    Label("Send to Tonal", systemImage: "arrow.up.forward.square")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
-                }.disabled(store.hasPendingEdits || store.offline)
             }
         }.trainingCard()
     }
@@ -292,21 +320,6 @@ struct TodayScreen: View {
 
     private func details(_ workout: Workout) -> some View {
         VStack(alignment: .leading, spacing: 18) {
-            if let state = store.dashboard {
-                PlanReason(recovery: state.recovery, workout: workout, suggestedMinutes: state.next.minutes)
-                TrainingProfileCard()
-                if let coach = state.coach { WeeklyCoach(week: coach).id(coach.end) }
-                ForEach(state.nudges, id: \.from) { nudge in
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(nudge.text)
-                        TrainingLine {
-                            Button("Keep it") { answer(nudge, false) }.frame(minHeight: 44)
-                        } trailing: {
-                            Button("Change rotation") { answer(nudge, true) }.frame(minHeight: 44)
-                        }.font(.subheadline.bold())
-                    }.trainingCard()
-                }
-            }
             TrainingLine {
                 Text("Workout")
             } trailing: {
@@ -346,13 +359,29 @@ struct TodayScreen: View {
                                     }
                                 }
                             }
-                            Button(store.tracking || store.live?.started == true ? "Resume workout here" : "Start workout here") {
-                                start(index)
+                            Button(store.hasPhoneWorkout ? "Resume workout here" : "Start here on phone") {
+                                track(workout, from: index)
                             }.buttonStyle(.bordered).frame(minHeight: 44)
                         }.trainingCard().padding(.bottom, 14)
                     }
                 }
                 Divider()
+            }
+            if let state = store.dashboard {
+                PlanReason(recovery: state.recovery, workout: workout, suggestedMinutes: state.next.minutes)
+                TrainingWeek(state: state)
+                TrainingProfileCard()
+                if let coach = state.coach { WeeklyCoach(week: coach).id(coach.end) }
+                ForEach(state.nudges, id: \.from) { nudge in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(nudge.text)
+                        TrainingLine {
+                            Button("Keep it") { answer(nudge, false) }.frame(minHeight: 44)
+                        } trailing: {
+                            Button("Change rotation") { answer(nudge, true) }.frame(minHeight: 44)
+                        }.font(.subheadline.bold())
+                    }.trainingCard()
+                }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -364,6 +393,148 @@ struct TodayScreen: View {
 }
 
 extension Plan: Identifiable { var id: String { query } }
+
+extension Workout {
+    var planSummary: String {
+        let setup = isBodyweight ? "Bodyweight" : benchSetups == 0 ? "No bench"
+            : "\(benchSetups) bench setup\(benchSetups == 1 ? "" : "s")"
+        let dose = kind == "AERO" ? "\(exercises.count) moves" : "\(count) sets"
+        return "\(minutes) min  ·  \(dose)  ·  \(setup)"
+    }
+}
+
+private struct TodayHeader: View {
+    @EnvironmentObject var store: TrainingStore
+
+    var body: some View {
+        TrainingLine {
+            Wordmark()
+        } trailing: {
+            HStack(spacing: 6) {
+                Circle().fill(store.offline ? Color.orange : .lime).frame(width: 6, height: 6)
+                Text(store.offline || store.hasPendingEdits ? store.syncText : "Today").kicker()
+            }.accessibilityElement(children: .combine)
+        }
+    }
+}
+
+private struct TrainingWeek: View {
+    let state: Dashboard
+    @ScaledMetric(relativeTo: .headline) private var weekWidth: CGFloat = 204
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            WeekStrip(day: state.today, week: state.week).frame(minWidth: weekWidth)
+            ScrollView(.horizontal) {
+                WeekStrip(day: state.today, week: state.week).frame(width: weekWidth)
+            }
+        }
+    }
+}
+
+private struct TonalHandoffScreen: View {
+    let receipt: TonalHandoff
+    @EnvironmentObject var store: TrainingStore
+    @State private var checking = false
+    @State private var hiding = false
+    @State private var confirmDismiss = false
+    @State private var feedback: String?
+
+    var body: some View {
+        TrainingPanes(spacing: 20) { _ in
+            VStack(alignment: .leading, spacing: 20) {
+                TodayHeader()
+                if let result = receipt.completion { completed(result) }
+                else { ready }
+            }
+        } secondary: { _ in
+            VStack(alignment: .leading, spacing: 18) {
+                if receipt.completion != nil {
+                    Label("Saved to History", systemImage: "checkmark.circle.fill")
+                        .font(.headline).foregroundStyle(Color.lime)
+                    Text(receipt.title).font(.subheadline).foregroundStyle(Color.muted)
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Tonal records your sets.").font(.headline)
+                        Text(receipt.autoSync
+                             ? "You can close Lock In. We’ll check for your finished workout automatically."
+                             : "You can close Lock In. Come back after you finish and check for results.")
+                            .font(.subheadline).foregroundStyle(Color.muted)
+                    }
+                    Button { update(dismiss: false) } label: {
+                        Text(checking ? "Checking…" : "Check for results")
+                    }.buttonStyle(LimeButton())
+                }
+                if let feedback {
+                    Text(feedback).font(.callout).foregroundStyle(Color.muted)
+                }
+                if receipt.completion != nil {
+                    Button { update(dismiss: true) } label: {
+                        Text(hiding ? "Loading…" : "See next plan")
+                    }.buttonStyle(LimeButton())
+                } else {
+                    Button("Back to planning") { confirmDismiss = true }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                if let state = store.dashboard { TrainingWeek(state: state) }
+            }
+        }
+        .disabled(store.busy || store.hasPendingEdits || checking || hiding)
+        .confirmationDialog("Return to planning?", isPresented: $confirmDismiss, titleVisibility: .visible) {
+            Button("Back to planning") { update(dismiss: true) }
+            Button("Keep on Today", role: .cancel) {}
+        } message: {
+            Text("This hides these instructions on all your devices. The workout stays on Tonal and your History is unchanged.")
+        }
+    }
+
+    private var ready: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Ready on Tonal").font(.largeTitle.bold()).tracking(-1)
+            Text("On your trainer, open **Custom** and select this workout.")
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Saved to Tonal", systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.bold()).foregroundStyle(Color.lime)
+                Text(receipt.title).font(.title.bold()).textSelection(.enabled)
+                Text("\(receipt.workout)  ·  \(receipt.minutes) min")
+                    .font(.subheadline).foregroundStyle(Color.muted)
+            }.trainingCard()
+        }
+    }
+
+    @ViewBuilder private func completed(_ result: TonalHandoff.Result) -> some View {
+        let duration = result.minutes.map { "  ·  \($0) min" } ?? ""
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Imported from Tonal").kicker()
+            Text(result.headline).font(.largeTitle.bold()).tracking(-1)
+            Text("\(receipt.workout)  ·  \(result.sets) sets\(duration)")
+                .font(.subheadline).foregroundStyle(Color.muted)
+        }
+        VStack(alignment: .leading, spacing: 14) {
+            Text(result.detail).font(.headline)
+            Divider()
+            Text("Next time").kicker()
+            Text(result.next).font(.title3.bold()).foregroundStyle(Color.lime)
+        }.trainingCard()
+    }
+
+    private func update(dismiss: Bool) {
+        guard !checking, !hiding else { return }
+        checking = !dismiss
+        hiding = dismiss
+        feedback = nil
+        Task {
+            defer { checking = false; hiding = false }
+            do {
+                try await store.updateHandoff(key: receipt.key, dismiss: dismiss)
+                if !dismiss, store.idleHandoff?.key == receipt.key, store.idleHandoff?.completion == nil {
+                    feedback = "No matching workout yet. After you finish on Tonal, give it a few minutes and check again."
+                }
+            } catch {
+                feedback = error.localizedDescription
+            }
+        }
+    }
+}
 
 private struct IntervalSummary: View {
     let workout: Workout

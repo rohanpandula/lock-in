@@ -102,16 +102,23 @@ main[data-tab=today] { max-width:1256px }
 .stats { display:flex; gap:10px 18px; margin:12px 0 20px; flex-wrap:wrap; letter-spacing:.045em }
 .stats span { display:flex; align-items:center; gap:6px }
 .stats svg { width:15px; height:15px }
-.plate,.program,.controls { border:1px solid var(--line); border-radius:var(--r); background:var(--card) }
-.plate { padding:16px 20px 10px }
-.plate>.eyebrow { padding-bottom:12px; border-bottom:1px solid var(--line); font-size:10px }
-.figures { display:grid; justify-content:center; background:linear-gradient(var(--line),var(--line)) center / 1px 80% no-repeat }
-.figures svg { width:100%; height:clamp(204px,29vh,294px); display:block; overflow:visible }
+.program,.controls { border:1px solid var(--line); border-radius:var(--r); background:var(--card) }
+.goal { display:flex; gap:16px; align-items:center; border-block:1px solid var(--line); padding:10px 0 }
+.goal .eyebrow { color:var(--accent); margin-bottom:6px }
+.goal p { font-size:clamp(16px,1.55vw,19px); letter-spacing:-.02em; font-weight:525; text-wrap:pretty }
+.goal:not(:has(.figures)) { padding-block:18px }
+.figures { flex:none; width:42%; max-width:184px }
+.figures svg { width:100%; height:auto; display:block }
 .figures .base { fill:#56575e }
 .figures .target { fill:var(--accent) }
-.rounds { display:flex; justify-content:space-between; padding:8px 0; gap:10px; font-size:14px }
-.rounds span { color:var(--dim) }
-.controls { padding:16px; margin-top:16px }
+.plan-reason { font-size:15px; color:var(--dim); margin:14px 0; text-wrap:pretty }
+.controls { padding:16px 16px 6px; margin-top:16px }
+.controls:has(.manual-timer) { padding-bottom:12px }
+.week-note { margin:12px 0 5px }
+.manual-timer { margin-top:8px; color:var(--dim) }
+#manual-clock { color:var(--text); font-size:20px; font-variant-numeric:tabular-nums }
+.manual-timer svg { width:17px }
+#back-to-plan[hidden] { display:none }
 .settings-row,.toggle-row,.duration { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap }
 .duration,.toggle-row { flex:auto }
 .toggle-row { justify-content:flex-end; flex-wrap:nowrap }
@@ -125,7 +132,7 @@ main[data-tab=today] { max-width:1256px }
 .alternate { text-decoration:underline; text-underline-offset:4px }
 .btn.launch,.btn.log { width:100%; gap:10px; margin-top:14px; min-height:52px; letter-spacing:-.02em; font-weight:640 }
 .launch { font-size:17px }
-.btn.log { background:none; color:var(--dim); margin:0; font-size:15px }
+.btn.log { background:none; margin:14px 0; font-size:15px }
 .btn:hover,.square:hover { filter:brightness(1.08) }
 .program { overflow:hidden }
 .program-head { padding:18px 22px }
@@ -148,7 +155,9 @@ details[open]>summary>svg { transform:rotate(180deg) }
 .expand { padding:0 20px 14px }
 .expand>.card { border:0; background:var(--bg); padding:16px; margin-top:8px }
 .expand .link { margin:4px 0 -6px!important }
-.notes { padding:22px 2px 12px }
+.notes { padding:6px 2px 12px }
+.notes summary { min-height:44px }
+.notes .recovery { margin-top:16px }
 .notes p { font-size:14px; color:var(--dim); line-height:1.6; max-width:65ch; margin-top:8px }
 .reason summary { display:inline-flex; gap:8px; font-size:14px; align-items:center }
 .reason summary svg { width:16px }
@@ -193,9 +202,10 @@ details[open]>summary>svg { transform:rotate(180deg) }
  .day svg { display:none }
  .day.trained b { text-decoration:underline; text-underline-offset:3px }
  .stats { margin:10px 0 16px; justify-content:flex-start; gap:12px }
- .plate { padding:14px 14px 6px }
- .figures svg { height:clamp(176px,25vh,232px) }
- .controls { margin:12px 0 20px; padding:12px }
+ .goal { gap:12px; padding-block:6px }
+ .goal p { font-size:16px }
+ .plan-reason { font-size:14px; margin:12px 0 }
+ .controls { margin:12px 0; padding:12px 12px 4px }
  .program { border:0; background:none; border-radius:0 }
  .program-head { padding:10px 0 }
  .exercise summary { padding:14px 0; gap:7px; grid-template-columns:22px minmax(0,1fr) auto 18px }
@@ -214,7 +224,7 @@ details[open]>summary>svg { transform:rotate(180deg) }
 @media(max-width:380px) {
  .stats svg { display:none }
  .duration>.eyebrow { display:none }
- .plate>.eyebrow { font-size:9px }
+ .goal p { font-size:15px }
  .metrics { grid-template-columns:1fr }
 }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important } }
@@ -310,3 +320,27 @@ details[open]>summary>svg { transform:rotate(180deg) }
 }
 .next-row .n { color:var(--accent); font-weight:700 }
 .next-row .check { border-color:var(--accent) }
+
+/* Review, trainer handoff and the imported workout */
+.tonal-list { padding:0; list-style:none }
+.tonal-move { display:grid; grid-template-columns:26px minmax(0,1fr) auto; align-items:center; gap:10px }
+.tonal-move strong { font-size:16px; font-weight:570; letter-spacing:-.015em }
+.tonal-move p { margin-top:3px }
+.tonal-move:has(.warn) .block-no { color:var(--warn) }
+#tonal-handoff { max-width:540px; margin:clamp(0px,5vh,58px) auto 0 }
+#tonal-handoff h1 { margin-bottom:12px; text-wrap:balance }
+#tonal-handoff h3 { font-size:19px; margin-bottom:5px }
+#tonal-handoff .card { margin:24px 0; padding:24px }
+.trainer-card { text-align:center }
+.trainer-card img { display:block; margin:0 auto 14px; width:85%; height:clamp(124px,20vh,184px); object-fit:contain }
+.trainer-card strong { font-size:clamp(24px,4vw,32px); font-weight:640; letter-spacing:-.035em; user-select:all }
+.trainer-card p { margin-top:4px; font-size:15px }
+.result-detail>p { font-size:19px; font-weight:520; letter-spacing:-.02em; margin:8px 0 }
+.result-detail .coach-next { margin-top:24px }
+#tonal-feedback:not(:empty) { margin-top:16px }
+.dismiss-note { text-align:center; max-width:40ch; margin:0 auto; text-wrap:pretty }
+@media(max-width:767px) {
+  #tonal-handoff { margin-top:0 }
+  #tonal-handoff .card { margin:16px 0; padding:16px }
+  .trainer-card img { height:clamp(100px,16vh,144px) }
+}

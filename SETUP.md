@@ -44,14 +44,14 @@ The native SwiftUI app for iOS 17 and later uses the same pairing codes, workout
 
 These previews use sample plans rendered from the SwiftUI components on macOS. System bars and font sizes vary on the device.
 
-- **Today** shows the week's sessions, highlights the target muscles and lets you choose time, effort and exercise replacements.
-- **Training** includes rest and interval timers, per-set checkmarks, weight suggestions and a review before logging. Tap a block to preview the exercises, then choose **Start workout here** to begin at that block.
+- **Today** gives you one goal and explains the recommendation. Adjust duration and Easy day, preview exercises and swap moves before choosing how to train.
+- **Training** includes rest and interval timers, per-set checkmarks, weight suggestions and a review before logging. Tap a block to preview its exercises. Choose **Start here on phone** to begin there.
 - **History and Body** show completed sessions and the recovery trend. **Setup** manages devices, exercise preferences, Tonal and Home Assistant.
 - **Sync** keeps the pairing credential in the device Keychain. Unsent sets have a file-protected local copy excluded from backups. The app removes that copy after the server acknowledges it. A conflicting edit requires a choice before the app discards local changes.
 
 ### Workout Live Activity
 
-Tap **Start workout** or **Resume workout** to begin timing and show a [Live Activity](https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities). Expanding an exercise on Today only previews it. Tapping the Live Activity returns to an active workout. The Lock Screen and Dynamic Island show progress, elapsed time, rest countdowns or the remaining time for an Aero block. The app sends the standard exercise name and omits weights, reps, notes, custom names and recovery data.
+If Tonal is connected, choose **Track on phone instead → Start phone timer**. Otherwise tap **Start workout**. Choose **Resume workout** to return to an active draft. Starting phone tracking shows a [Live Activity](https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities). Expanding an exercise on Today only previews it. Tapping the Live Activity returns to an active workout. The Lock Screen and Dynamic Island show progress, elapsed time, rest countdowns or the remaining time for an Aero block. The app sends the standard exercise name and omits weights, reps, notes, custom names and recovery data.
 
 Minimizing keeps the timer running. On Today, **Stop timer** ends timing and keeps your draft without logging a workout. In the workout, **End Live Activity** hides the Lock Screen display while timing continues. Logging, replacing the plan or disconnecting the device also stops it. Disable automatic display in **Setup → Live Activities**. The countdowns run locally using system time. Changes from a different device appear when the phone next syncs with the server. The server does not send ActivityKit push notifications.
 
@@ -137,9 +137,13 @@ While paired, open **Setup → Connect Tonal** over HTTPS. Use a server you trus
 
 For the original owner, an alternative is to run `docker compose exec -i lockin node src/connect-tonal.js` through a private launcher that supplies your Tonal email and password on **two lines of standard input**. The included [Mac sign-in script](scripts/connect-tonal.command) prompts without echoing the password. It checks the profile and catalog, then saves session tokens. For a server install you can also supply `TONAL_REFRESH_TOKEN` in the server environment.
 
-After a command-line sign-in the scheduler starts the first import within a minute when enabled. Lock In reads your completed Tonal workout history in batches, skips external activities and saves working sets with recorded reps. It checks for new workouts every three hours by default and uses Tonal's workout IDs to avoid duplicates. History shows the latest 40 sessions. If the workout summary endpoint is unavailable (404 or 405), the older activity feed covers only the 20 most recent activities.
+After a command-line sign-in the scheduler starts the first import within a minute when enabled. Lock In reads your completed Tonal workout history in batches, skips external activities and saves working sets with recorded reps. It checks every three hours by default and uses Tonal’s workout IDs to avoid duplicates. With automatic sync enabled and the last sync successful, it checks every ten minutes from halfway through the planned duration until an hour after the expected finish. History shows the latest 40 sessions. If the workout summary endpoint is unavailable (404 or 405), the older activity feed covers only the 20 most recent activities.
 
 Set `TONAL_SYNC_HOURS=0` to disable automatic imports or use **Setup → Sync Tonal now** for an immediate check.
+
+**Today → Review for Tonal → Save to Tonal** creates a template. Open **Custom** on the trainer and select the exact title shown on Today. You can close the app. Saving never starts the trainer, a phone timer or a Live Activity.
+
+Paired devices share the saved title, the result and dismissal. **Check for results** runs an immediate sync. The result appears when a single new activity matches the title, timing and movements. Other imports stay in History. The card stays on Today until you dismiss it or the day changes, with a four-hour window for late sessions. **Back to planning** hides the card across devices and keeps the template and history.
 
 A matching Tonal workout can fill in a manual completion with no set numbers. The date, generated title, planned duration and exercises have to agree. Ambiguous matches and entries with manually logged numbers stay separate. Your active workout keeps its exercises when a background sync changes the history.
 
@@ -162,7 +166,10 @@ The browser workflow test uses a temporary jsdom installation and a disposable d
 deps=$(mktemp -d)
 npm install --ignore-scripts --prefix "$deps" --no-package-lock --no-save jsdom@26.1.0
 NODE_PATH="$deps/node_modules" node scripts/test-web.mjs
+NODE_PATH="$deps/node_modules" node scripts/test-web.mjs --tonal
 ```
+
+The browser tests also check review, saving to a simulated trainer, tracking manually and receiving a result.
 
 On a Mac with Xcode, run `node --test ios/Tests/models.test.js` to check QR validation, phone-only storage, starter plans, the Swift workout models, protected draft recovery, intermittent connections and multiple devices. Use `node scripts/ios-anatomy.mjs` to rebuild the SwiftUI muscle layers after changing the anatomy paths.
 

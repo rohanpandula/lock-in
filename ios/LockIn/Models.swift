@@ -14,6 +14,7 @@ struct Workout: Codable {
     let minutes, est, benchSetups: Int
     let blocks: [Block]
     var equipment: String? = nil
+    var goal: String? = nil
     var isBodyweight: Bool { equipment == "bodyweight" }
     struct Block: Codable, Identifiable {
         let superset: Bool
@@ -151,6 +152,23 @@ struct LiveWorkout: Codable, Equatable {
     }
 }
 
+// The trainer records the session. A saved template alone never proves it ran.
+struct TonalHandoff: Decodable, Equatable {
+    let key, status, title, workout: String
+    let minutes: Int
+    let sentAt: Double
+    let autoSync: Bool
+    let result: Result?
+
+    struct Result: Decodable, Equatable {
+        let sets: Int
+        let minutes: Int?
+        let next, headline, detail: String
+        let id: Int
+    }
+    var completion: Result? { status == "completed" ? result : nil }
+}
+
 struct Dashboard: Decodable {
     let live: LiveWorkout
     let today: String
@@ -158,13 +176,16 @@ struct Dashboard: Decodable {
     let next: Next
     let minutes: [Int]
     let week: Week
-    let tonal: Tonal
+    var tonal: Tonal
     let recovery: Recovery
     let coach: Coach?
     let timeZone: String?
     let nudges: [Nudge]
     struct Next: Decodable { let minutes: Int }
-    struct Tonal: Decodable { let configured: Bool }
+    struct Tonal: Decodable {
+        let configured: Bool
+        var handoff: TonalHandoff? = nil
+    }
     struct Recovery: Decodable {
         let level, reason: String
         let readiness, hrv, hours: Double?

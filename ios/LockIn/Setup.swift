@@ -537,108 +537,149 @@ private struct TonalPreview: Decodable {
 }
 
 struct TonalReview: View {
-    private struct Push: Encodable {
-        let kind: String
-        let minutes: Int
-        let effort: String
-        let reviewed: [String:String]
+    private struct Review {
+        let workout: Workout
+        let preview: TonalPreview
+        let revision: Int
+        let day: String
+
+        func matches(_ current: Workout?, _ live: LiveWorkout?) -> Bool {
+            guard let current, current.plan == workout.plan, live?.revision == revision, live?.day == day,
+                  Set(preview.items.map(\.key)) == Set(workout.exercises.map(\.key)) else { return false }
+            // A newly prescribed session can change even when the draft is idle.
+            return current.blocks.map(\.id) == workout.blocks.map(\.id)
+                && current.exercises.map(\.prescription) == workout.exercises.map(\.prescription)
+        }
     }
-    private struct Receipt: Decodable { let title: String }
 
     let plan: Plan
     @EnvironmentObject var store: TrainingStore
     @Environment(\.dismiss) private var dismiss
-    @State private var preview: TonalPreview?
-    @State private var reviewedRevision: Int?
+    @State private var review: Review?
     @State private var errorMessage: String?
     @State private var sending = false
     @State private var sent: String?
-
-    private var planChanged: Bool {
-        reviewedRevision != store.live?.revision || (store.workout.map { $0.plan != plan } ?? false)
-    }
+    @State private var replacement: Exercise?
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
                     if let sent {
-                        Label("Workout sent", systemImage: "checkmark.circle.fill")
+                        // Older servers only return a title. Still show where to find it.
+                        Label("Ready on Tonal", systemImage: "checkmark.circle.fill")
                             .font(.title2.bold()).foregroundStyle(Color.lime)
-                        Text("Open Custom on your Tonal and select “\(sent)”.")
+                        Text("On your trainer, open Custom and select “\(sent)”.")
                     } else if let errorMessage {
                         Label("Review needed", systemImage: "exclamationmark.triangle")
                             .font(.headline).foregroundStyle(.orange)
                         Text(errorMessage)
                         Button("Check again") { Task { await load() } }.buttonStyle(.bordered)
-                    } else if let preview {
-                        review(preview)
+                    } else if let review {
+                        if sending || (store.canReviewTonal && review.matches(store.workout, store.live)) {
+                            contents(review)
+                        } else {
+                            Text("Your workout changed. Return to Today to see the latest plan.")
+                            Button("Back to Today") { dismiss() }.buttonStyle(LimeButton())
+                        }
                     } else {
                         ProgressView("Checking your Tonal library…").frame(maxWidth: .infinity)
                     }
                 }
-                .frame(maxWidth: 680, alignment: .leading).padding(18).frame(maxWidth: .infinity)
+                .frame(maxWidth: 600, alignment: .leading).padding(18).frame(maxWidth: .infinity)
             }
             .background(Color.ink)
-            .navigationTitle("Review workout")
+            .navigationTitle("Review for Tonal")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(sent == nil ? "Cancel" : "Done") { dismiss() }.disabled(sending)
+                    Button(sent == nil ? "Edit plan" : "Done") { dismiss() }.disabled(sending)
                 }
             }
         }
         .interactiveDismissDisabled(sending)
         .task(id: plan) { await load() }
+        .sheet(item: $replacement, onDismiss: { Task { await load() } }) { item in
+            SwapSheet(item: item)
+        }
     }
 
-    @ViewBuilder private func review(_ workout: TonalPreview) -> some View {
-        Text(workout.title).font(.title2.bold())
-        Text("\(plan.minutes) min · \(workout.items.count) moves")
-            .foregroundStyle(Color.muted)
+    @ViewBuilder private func contents(_ review: Review) -> some View {
+        let workout = review.workout
+        let preview = review.preview
+        VStack(alignment: .leading, spacing: 6) {
+            Text(workout.title).font(.title.bold())
+            Text(workout.planSummary).font(.subheadline.monospacedDigit()).foregroundStyle(Color.muted)
+        }
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(workout.items, id: \.key) { item in
-                HStack {
-                    Text(item.match?.name ?? item.name)
-                    Spacer()
-                    if !workout.available(item) {
-                        Text("Unavailable").foregroundStyle(.orange).font(.caption.bold())
-                    } else if item.match?.custom == true {
-                        Text("Custom").foregroundStyle(Color.lime).font(.caption.bold())
-                    } else {
-                        Image(systemName: "checkmark.circle").foregroundStyle(Color.lime).accessibilityLabel("Available")
-                    }
-                }.frame(minHeight: 32)
+            ForEach(Array(workout.blocks.enumerated()), id: \.element.id) { index, block in
+                if index > 0 { Divider() }
+                ForEach(Array(block.items.enumerated()), id: \.element.id) { position, item in
+                    let letter = block.isPair ? (position == 0 ? "A" : "B") : ""
+                    exercise(item, label: "\(index + 1)\(letter)", preview: preview)
+                }
+            }
+        }.trainingCard()
+        if preview.reviewed == nil {
+            Text("A move is missing or duplicated. Swap it here or add it in Tonal under Custom → Moves.")
+                .font(.subheadline).foregroundStyle(.orange)
+            Button("Check again") { Task { await load() } }.buttonStyle(.bordered)
+        } else if store.hasPendingEdits || store.offline {
+            Text("Reconnect and sync your workout before saving.").foregroundStyle(.orange)
+        } else {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("All \(preview.items.count) moves available").font(.headline).foregroundStyle(Color.lime)
+                Text("This saves “\(preview.title)” under Custom. Start on your trainer, where Tonal sets the resistance.")
+                    .font(.subheadline).foregroundStyle(Color.muted)
             }
         }
-        .trainingCard()
-        if planChanged {
-            Text("Your workout changed. Return to Today and review the latest plan.").foregroundStyle(.orange)
-        } else if workout.reviewed == nil {
-            Text("A move is missing or duplicated. Add it in Tonal under Custom → Moves, or swap it in Today.")
-                .foregroundStyle(.orange)
-            Button("Check again") { Task { await load() } }.buttonStyle(.bordered)
-        } else if store.hasPendingEdits {
-            Text("Sync your workout before sending.").foregroundStyle(.orange)
-        } else {
-            Text("Tonal sets the resistance. After sending, open Custom on your trainer.")
-                .font(.subheadline).foregroundStyle(Color.muted)
-        }
-        Button { send(workout) } label: {
-            Label(sending ? "Sending…" : "Send to Tonal", systemImage: "paperplane.fill")
+        Button { send(review) } label: {
+            Text(sending ? "Saving…" : "Save to Tonal")
         }
         .buttonStyle(LimeButton())
-        .disabled(workout.reviewed == nil || sending || store.hasPendingEdits || planChanged)
+        .disabled(preview.reviewed == nil || sending || store.busy || store.hasPendingEdits || store.offline)
+    }
+
+    private func exercise(_ item: Exercise, label: String, preview: TonalPreview) -> some View {
+        let mapping = preview.items.first { $0.key == item.key }
+        let available = mapping.map { preview.available($0) } ?? false
+        let name = available ? mapping?.match?.name ?? item.displayName : item.displayName
+        let detail = [item.prescription, item.bench, item.modeLabel].compactMap { $0 }.joined(separator: "  ·  ")
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(label).font(.system(.subheadline, design: .monospaced, weight: .medium))
+                .foregroundStyle(available ? Color.muted : Color.orange)
+                .frame(minWidth: 25, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name).font(.headline)
+                Text(detail).font(.subheadline.monospacedDigit()).foregroundStyle(Color.muted)
+                if !available {
+                    TrainingLine {
+                        Text("Unavailable").font(.subheadline.bold()).foregroundStyle(.orange)
+                    } trailing: {
+                        if item.alts?.isEmpty == false {
+                            Button("Swap") { replacement = item }.buttonStyle(.bordered)
+                                .accessibilityLabel("Swap \(item.displayName)")
+                                .disabled(store.busy || store.hasPendingEdits || store.offline)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func load() async {
         guard !sending, sent == nil else { return }
         errorMessage = nil
-        preview = nil
-        reviewedRevision = store.live?.revision
+        review = nil
+        guard let workout = store.workout, let live = store.live,
+              workout.plan == plan, store.canReviewTonal else {
+            errorMessage = "Your plan changed. Return to Today to review it."
+            return
+        }
         do {
-            let workout: TonalPreview = try await store.api.get("/api/tonal/preview?\(plan.query)")
-            if !Task.isCancelled { preview = workout }
+            let preview: TonalPreview = try await store.api.get("/api/tonal/preview?\(plan.query)")
+            guard !Task.isCancelled else { return }
+            review = Review(workout: workout, preview: preview, revision: live.revision, day: live.day)
         } catch {
             guard !Task.isCancelled else { return }
             if (error as? LockAPIError)?.status == 401 { store.report(error) }
@@ -646,18 +687,19 @@ struct TonalReview: View {
         }
     }
 
-    private func send(_ workout: TonalPreview) {
-        guard let reviewed = workout.reviewed, !planChanged, !store.hasPendingEdits, !sending, sent == nil else { return }
+    private func send(_ review: Review) {
+        guard let reviewed = review.preview.reviewed, review.matches(store.workout, store.live),
+              !sending, sent == nil else { return }
         sending = true
         Task {
             defer { sending = false }
             do {
-                let body = Push(kind: plan.kind, minutes: plan.minutes, effort: plan.effort, reviewed: reviewed)
-                let receipt: Receipt = try await store.api.post("/api/tonal/push", body)
-                sent = receipt.title
+                let title = try await store.saveToTonal(plan: plan, day: review.day,
+                                                         revision: review.revision, reviewed: reviewed)
+                if store.dashboard?.tonal.handoff != nil { dismiss() }
+                else { sent = title }
             } catch {
-                if (error as? LockAPIError)?.status == 401 { store.report(error) }
-                errorMessage = "\(error.localizedDescription) Check Custom on Tonal before sending again to avoid duplicates."
+                errorMessage = "\(error.localizedDescription) Check Custom on Tonal before trying again."
             }
         }
     }

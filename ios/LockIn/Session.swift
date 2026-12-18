@@ -402,7 +402,7 @@ private struct ExerciseEditor: View {
     }
 }
 
-private struct SwapSheet: View {
+struct SwapSheet: View {
     let item: Exercise
     @EnvironmentObject var store: TrainingStore
     @Environment(\.dismiss) private var dismiss

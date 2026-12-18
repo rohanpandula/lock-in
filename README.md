@@ -11,6 +11,14 @@
 
 ## How Lock In works with Tonal
 
+Say you pressed 40 lb for **12, 12, 11** last time. When that lift comes up again, Today can give you one goal for the session. Get that last rep at 40 lb.
+
+1. **Review for Tonal** shows the workout in order and flags any missing or ambiguous movements. Change the time or choose Easy day before saving.
+2. **Save to Tonal** puts the workout under **Custom**. Your paired phone and browser both show the exact name to open on the trainer. Leave your phone in your bag. Tonal records the sets.
+3. **Check for results** after training, or let the server sync. When all three sets reach 12, the next target for that press is **42 lb**. Easy sessions leave your working weights alone.
+
+Training away from Tonal? Choose **Track on phone instead** or **Track here instead**. Reviewing or saving a template never starts a Live Activity.
+
 [![Oura, Withings, Apple Health and your training history shape a plan. After you approve a workout, Tonal receives the template. Completed sets return to your log on sync.](public/how-it-works.png)](https://lockin.roflix.club/how-it-works.html)
 
 [See what gets shared with Tonal →](https://lockin.roflix.club/how-it-works.html)
@@ -36,9 +44,9 @@ An easy day leaves your working-weight progression alone. Take more than four we
 
 ## Try a workout before you connect anything
 
-1. Open [Lock In on the web](https://lockin.roflix.club/) or the [iPhone beta](https://lockin.roflix.club/testflight.html). On a new device, choose **20 min → Try a sample set**. [Preview the first screen](docs/ios/first-workout.png).
+1. Open [Lock In on the web](https://lockin.roflix.club/) or the [iPhone beta](https://lockin.roflix.club/testflight.html). On a new device, choose **Try a sample workout → 20 min → Try a sample set**. [Preview the first screen](docs/ios/first-workout.png).
 2. Change a rep count, log both moves and edit either set during the rest timer. Practice leaves your history untouched.
-3. Choose where to keep real workouts. Set a goal, experience level, usual duration and equipment. You can train with a bench, without one or with bodyweight alone.
+3. Choose **Start fresh** from the welcome screen to keep real workouts on this device. Set a goal, experience level, usual duration and equipment. You can train with a bench, without one or with bodyweight alone.
 
 | | Local log | Paired log |
 | --- | --- | --- |
@@ -47,7 +55,7 @@ An easy day leaves your working-weight progression alone. Take more than four we
 | How to start | Choose a local log | Scan a QR code or enter eight digits |
 | Switching devices | Stays on the original device | Wait for **Synced**, then pick up on another screen |
 
-**Want your existing history?** Pair with your own device code. Choosing a local log creates a separate history that stays local even after pairing. To give someone else a fresh start, the owner can choose **Invite someone** in web Setup or **Invite someone else** under Paired devices on iPhone.
+**Want your existing history?** Choose **Use my existing log**. Scan your pairing QR code or enter eight digits from **Setup → Paired devices → Get pairing code** on a device you already use. TestFlight handles installation. Your code opens your log. Choosing a local log creates a separate history that stays local even after pairing. To give someone else a fresh start, the owner can choose **Invite someone** in web Setup or **Invite someone else** under Paired devices on iPhone.
 
 ## Run it locally
 

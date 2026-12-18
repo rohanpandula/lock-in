@@ -222,12 +222,14 @@ import SwiftUI
 import VisionKit
 import AVFoundation
 
-private enum PhoneRoute: Hashable { case pair, profile, training, history, saved }
+private enum PhoneRoute: Hashable { case pair, practice, profile, training, history, saved }
 
 // Used both as the unpaired root and a dedicated sheet inside linked Setup.
 struct LocalLogScreen: View {
     static var hasLog: Bool { FileManager.default.fileExists(atPath: PhoneStore.location.path) }
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
     @EnvironmentObject private var shared: TrainingStore
     @StateObject private var phone = PhoneStore()
     @State private var path: [PhoneRoute] = []
@@ -249,8 +251,7 @@ struct LocalLogScreen: View {
                 } else if let log = phone.log {
                     home(log)
                 } else {
-                    Practice(minutes: $minutes, create: { path.append(.profile) },
-                             pair: shared.paired ? nil : { path.append(.pair) })
+                    welcome
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -261,7 +262,7 @@ struct LocalLogScreen: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     if shared.paired {
                         Button("Done") { dismiss() }
-                    } else {
+                    } else if phone.log != nil {
                         Button("Pair device") { path.append(.pair) }
                     }
                 }
@@ -269,6 +270,10 @@ struct LocalLogScreen: View {
             .navigationDestination(for: PhoneRoute.self) { route in
                 switch route {
                 case .pair: PairScreen()
+                case .practice:
+                    Practice(minutes: $minutes, create: { path.append(.profile) },
+                             pair: shared.paired ? nil : { path.append(.pair) })
+                        .background(Color.ink).navigationBarTitleDisplayMode(.inline)
                 case .profile:
                     PhoneSetup(profile: phone.log?.profile ?? PhoneProfile(minutes: minutes),
                                creating: phone.log == nil) { profile in
@@ -293,6 +298,47 @@ struct LocalLogScreen: View {
         .alert("On this device", isPresented: Binding(get: { phone.warning != nil }, set: { if !$0 { phone.warning = nil } })) {
             Button("OK") { phone.warning = nil }
         } message: { Text(phone.warning ?? "") }
+    }
+
+    private var welcome: some View {
+        TrainingPanes(spacing: 16) { split in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Your workouts").kicker()
+                Text("How do you want to start?").introTitle()
+                if !typeSize.isAccessibilitySize, split || heightClass != .compact,
+                   let moves = Starter.plan(for: PhoneProfile(experience: .regular, minutes: minutes))?.blocks.first(where: \.isPair)?.items {
+                    PracticeArt(items: moves, active: nil, split: split, preview: true)
+                }
+            }
+        } secondary: { split in
+            VStack(alignment: .leading, spacing: 12) {
+                if split { Text("Choose a log or practice").kicker() }
+                if !shared.paired {
+                    choice("Use my existing log", "Sync across devices with a QR code or eight digits.", route: .pair, primary: true)
+                }
+                choice("Start fresh", "Keep your workouts on this device only.", route: .profile, primary: shared.paired)
+                choice("Try a sample workout", "Practice two sets without saving anything.", route: .practice)
+                Text("Local and paired logs keep separate histories.")
+                    .font(.footnote).foregroundStyle(Color.muted).padding(.top, 4)
+            }
+        }
+    }
+
+    private func choice(_ title: String, _ detail: String, route: PhoneRoute, primary: Bool = false) -> some View {
+        Button { path.append(route) } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.headline.bold())
+                    Text(detail).font(.subheadline).foregroundStyle(primary ? Color.ink.opacity(0.8) : Color.muted)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "arrow.right").font(.headline)
+            }
+            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(primary ? Color.ink : Color.white).padding(16)
+            .background(primary ? Color.lime : Color.panel, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(primary ? Color.clear : Color.rule))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(title).accessibilityHint(detail)
     }
 
     private var pairButton: some View {
@@ -383,7 +429,7 @@ private struct PhoneSetup: View {
             VStack(alignment: .leading, spacing: 20) {
                 Label("On this device only", systemImage: "lock.fill").kicker()
                 Text(creating ? "Make it yours" : "Preferences").introTitle()
-                Text(creating ? "Your history starts empty. You can change these choices anytime." :
+                Text(creating ? "Start with an empty history on this device. Pairing later keeps this log separate." :
                         "Changes apply to your next workout. Any workout in progress keeps its current plan.")
                     .foregroundStyle(Color.muted)
                 VStack(alignment: .leading, spacing: 12) {
@@ -496,7 +542,6 @@ private struct Practice: View {
                         } label: {
                             Label("Try a sample set", systemImage: "play.fill")
                         }.buttonStyle(LimeButton())
-                        Button("Skip practice and start my log", action: create).frame(maxWidth: .infinity, minHeight: 44)
                     case let .entry(i, editing):
                         Text(editing ? "Change either sample number, then save to return to your review." :
                                 i == 0 ? "Log one set of each exercise, then rest. Adjust the sample numbers to try it." :
@@ -533,7 +578,7 @@ private struct Practice: View {
                         Button("Finish practice") { step = .finish }.buttonStyle(LimeButton())
                     case .finish:
                         summary
-                        Text("Your two sample sets stay out of your history. Start a log on this device or pair to sync a private log.")
+                        Text("Your two sample sets stay out of your workout history.")
                             .foregroundStyle(Color.muted)
                         Button("Start a device-only log", action: create).buttonStyle(LimeButton())
                         if let pair { Button("Pair with a private log", action: pair).frame(maxWidth: .infinity, minHeight: 44) }
@@ -556,7 +601,7 @@ private struct Practice: View {
     @ViewBuilder private func heading(_ items: [Exercise]) -> some View {
         switch step {
         case .start:
-            Text("First workout").kicker()
+            Text("Sample workout").kicker()
             Text("How much time do you have?").introTitle()
         case let .entry(i, editing):
             HStack {
@@ -595,6 +640,7 @@ private struct PracticeArt: View {
     let items: [Exercise]
     let active: Int?
     let split: Bool
+    var preview = false
     private var targets: [String] {
         let visible = active.map { [items[$0]] } ?? items
         return visible.flatMap { item -> [String] in
@@ -625,9 +671,9 @@ private struct PracticeArt: View {
                 ForEach(targets, id: \.self) { name in
                     Image("muscle-" + name).renderingMode(.template).resizable().scaledToFit().foregroundStyle(Color.lime)
                 }
-            }.frame(height: split ? 300 : 158).accessibilityHidden(true)
-            Text(label).font(.subheadline.bold()).foregroundStyle(Color.lime)
-                .accessibilityLabel("Target muscles, " + label)
+            }.frame(height: split ? 300 : preview ? 128 : 158).accessibilityHidden(true)
+            Text(preview ? "Sample · " + label : label).font(.subheadline.bold()).foregroundStyle(Color.lime)
+                .accessibilityLabel((preview ? "Sample target muscles, " : "Target muscles, ") + label)
         }.padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.rule))
     }
@@ -948,7 +994,6 @@ private struct PairScreen: View {
     @EnvironmentObject private var store: TrainingStore
     @State private var code = ""
     @State private var name = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
-    @State private var first = true
     @State private var scanning = false
     @State private var cameraIssue: String?
     @FocusState private var focused: Bool
@@ -958,18 +1003,16 @@ private struct PairScreen: View {
             VStack(alignment: .leading, spacing: 16) {
                 Label("One-time invite", systemImage: "lock.fill").kicker()
                 Text("Pair this device").introTitle()
-                Picker("Pairing instructions", selection: $first) {
-                    Text("First device").tag(true)
-                    Text("Another device").tag(false)
-                }.pickerStyle(.segmented)
-                Text(first ? "Open Pair Lock In.command on your Mac, or ask the private server owner for an invite." :
-                        "On a device already paired to your log, open Setup → Paired devices → Get pairing code.")
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Scan the QR code or enter the eight digits. Each code works once and expires after five minutes.")
-                    .foregroundStyle(Color.muted)
-                Label("Every device paired to a log can read and edit it. For your own history, use a separate profile invite.",
-                      systemImage: "person.crop.circle.badge.checkmark")
+                Text("Scan the QR code or enter the eight digits. Codes work once for five minutes.")
+                Text("TestFlight installs the app. Pairing uses a separate code from Lock In.")
                     .font(.subheadline).foregroundStyle(Color.muted)
+                DisclosureGroup("Where do I get a code?") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("**Your existing log**\nOn a paired device, open Setup → Paired devices → Get pairing code.")
+                        Text("**Your first device**\nAsk the server owner for a code for your log. If you host Lock In on your Mac, open Pair Lock In.command.")
+                        Text("**Joining a friend’s server**\nAsk them to choose Invite someone else in Paired devices. Their device code would open their own history.")
+                    }.font(.subheadline).padding(.top, 8)
+                }
                 if LocalLogScreen.hasLog {
                     Text("Your device-only log stays separate. Open it from Setup after pairing.").font(.subheadline).foregroundStyle(Color.lime)
                 }
@@ -978,7 +1021,6 @@ private struct PairScreen: View {
             VStack(alignment: .leading, spacing: 16) {
                 Button {
                     focused = false
-                    code = ""
                     Task { await requestCamera() }
                 } label: {
                     Label("Scan pairing QR code", systemImage: "qrcode.viewfinder")
@@ -1002,6 +1044,8 @@ private struct PairScreen: View {
                     TextField("Device name", text: $name).padding(14)
                         .background(Color.ink, in: RoundedRectangle(cornerRadius: 12))
                         .onChange(of: name) { _, value in name = String(value.prefix(50)) }
+                    Text("Use your own code or a personal invite. This device can see and edit the paired log.")
+                        .font(.footnote).foregroundStyle(Color.muted)
                     Button {
                         focused = false
                         Task {

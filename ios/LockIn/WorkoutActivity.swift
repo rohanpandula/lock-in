@@ -167,7 +167,7 @@ extension TrainingStore {
     // Only an explicit Start or Resume button may begin a session. Browsing a
     // block, following a link and presenting the editor never start the clock.
     func startTracking(_ index: Int, now: Date = .now) {
-        guard paired, live != nil, let workout, workout.blocks.indices.contains(index),
+        guard paired, idleHandoff == nil, live != nil, let workout, workout.blocks.indices.contains(index),
               !workout.blocks[index].items.isEmpty else { return }
         focusBlock(index)
         guard !tracking else { return }
@@ -190,7 +190,7 @@ extension TrainingStore {
 
     func restoreTracking() {
         guard !tracking, let key = sessionKey, let workout else { return }
-        guard allowActivity else { activity.endAll(); return }
+        guard allowActivity, idleHandoff == nil else { activity.endAll(); return }
         guard let (attributes, state) = activity.restore(key: key) else { return }
         guard workout.blocks.indices.contains(state.block),
               workout.blocks[state.block].items.indices.contains(state.movement),

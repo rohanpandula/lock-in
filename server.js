@@ -4,6 +4,7 @@ import { connectTonal } from './src/connect-tonal.js';
 import { defaults, preferences, recap, celebration } from './src/profile.js';
 import { bodyweightPlan, bodyMoves } from './src/starters.js';
 import { pairing, invite } from './src/pairing.js';
+import { workoutGoal, completedResult, matchesSent, receipt } from './src/handoff.js';
 import { matchManual } from './src/reconcile.js';
 import { liveWorkout } from './src/live.js';
 import fs from 'node:fs';
@@ -209,11 +210,10 @@ function activeVariation(key) {
   const link = moveMap()[key];
   return link?.custom ? String(link.id) : null;
 }
-function historyFor(key) {
-  const id = activeVariation(key);
+function historyFor(key, id = activeVariation(key), exclude = 0) {
   const rows = db.prepare(`SELECT s.id, s.date, t.weight, t.reps FROM sessions s JOIN sets t ON t.session_id = s.id
     WHERE t.key = ? AND t.variant IS ? AND t.weight IS NOT NULL AND t.reps IS NOT NULL
-    AND COALESCE(s.effort, '') != 'easy' ORDER BY s.date DESC, s.id DESC, t.idx`).iterate(key, id);
+    AND s.id != ? AND COALESCE(s.effort, '') != 'easy' ORDER BY s.date DESC, s.id DESC, t.idx`).iterate(key, id, exclude);
   const result = [];
   for (const row of rows) {
     if (result.at(-1)?.id !== row.id) {
@@ -247,6 +247,7 @@ function withHints(session) {
     }
     if (it.warmup) it.warmup = it.warmup.map((w) => ({ ...w, weight: plan ? Math.max(1, Math.round((plan.weight * w.pct) / 100)) : null }));
   }
+  session.goal = workoutGoal(session);
   return session;
 }
 
@@ -342,6 +343,48 @@ function library(catalog, keys, saved = moveMap()) {
 const OURS = /^Lock In\b/i;
 const tonalTitle = (s) => `Lock In ${s.kind === 'AERO' ? 'Aero ' : ''}${s.effort === 'easy' ? 'Easy ' : ''}${today().slice(5).replace('-', '')} ${s.minutes}`;
 
+// One receipt per paired log. Keep late-night sessions visible across midnight
+// for a few hours, then let the next day open with a fresh recommendation.
+function currentHandoff() {
+  const record = kv.get('tonal_handoff');
+  return record && (record.day === today() || Date.now() - record.sentAt < 4 * 3600e3) ? record : null;
+}
+function handoff() {
+  const last = kv.get('tonal_status');
+  return receipt(currentHandoff(), syncHours > 0 && !/login failed/i.test(last?.error || ''));
+}
+let sending = null;
+async function saveTemplate({title, sets, session, map, saved, body}) {
+  // Coalesce double-taps, cross-device retries and a lost acknowledgement.
+  const signature = crypto.createHash('sha256').update(JSON.stringify([title, sets])).digest('hex');
+  if (sending) {
+    if (sending.signature === signature) return sending.promise;
+    throw bad('Another workout is being saved. Check Today before sending a second plan.');
+  }
+  const old = currentHandoff();
+  if (old?.signature === signature && !old.result) {
+    if (old.dismissed) kv.set('tonal_handoff',{...old,dismissed:false});
+    return { title, id:old.templateId, skipped:[], handoff:handoff() };
+  }
+  if (old && !old.dismissed && body.revision != null)
+    throw bad('There’s already a workout on Today. Review it before saving another.');
+  const sentAt = Date.now(), day = today();
+  const moves = allItems(session).map(item => ({
+    key:item.key, id:String(map[item.key].id), variant:map[item.key].custom ? String(map[item.key].id) : null,
+    timed:!!item.aero || sets.some(s => sameId(s.movementId,map[item.key].id) && s.prescribedDuration), sets:item.sets,
+  }));
+  const promise = (async () => {
+    const res = await tonal.createWorkout(title, sets);
+    const templateId = res?.id ?? null;
+    if (Object.keys(body.picks || {}).length) saveLinks(saved);
+    kv.set('tonal_handoff', { key:crypto.randomUUID(), day, sentAt, title, signature, moves,
+      workout:session.title, minutes:session.minutes, kind:session.kind, effort:session.effort, templateId });
+    return { title, id:templateId, skipped:[], handoff:handoff() };
+  })();
+  sending = { signature, promise };
+  try { return await promise; } finally { sending = null; }
+}
+
 async function tonalSync() {
   const known = new Set(db.prepare('SELECT tonal_id FROM sessions WHERE tonal_id IS NOT NULL').all().map((r) => r.tonal_id));
   const fresh = await tonal.fetchNew(known,20,(done,total)=>{progressState={phase:'syncing',done,total};});
@@ -350,13 +393,15 @@ async function tonalSync() {
   const saved = moveMap();
   const keyById = importKeys(catalog, saved);
 
+  const sent = currentHandoff();
+  const matching = [];
   let imported = 0;
   for (const { activity: a, detail } of fresh.reverse()) {
     const p = a.workoutPreview;
     const title = p.workoutTitle || 'Tonal workout';
     const ours = OURS.test(title);
     const kind = /aero/i.test(`${title} ${p.targetArea || ''}`) ? 'AERO' : ours ? 'LIFT' : 'T';
-    const date = ymd(new Date(a.activityTime || p.beginTime));
+    const date = ymd(new Date(a.activityTime || detail?.beginTime || p.beginTime));
     const sets = (detail?.workoutSetActivity || []).filter((t) => !t.warmUp && t.repCount > 0).map((t) => {
       const id = t.customMovementId ?? t.movementId;
       const key = keyById.get(String(id)) || null;
@@ -376,6 +421,7 @@ async function tonalSync() {
       for (const candidate of candidates) candidate.sets = rows.all(candidate.id);
     }
     const manual = matchManual({date, kind, title, sets}, candidates);
+    let id = manual?.id;
     if (manual) {
       db.exec('BEGIN');
       try {
@@ -384,9 +430,21 @@ async function tonalSync() {
         db.exec('COMMIT');
       } catch (e) { db.exec('ROLLBACK'); throw e; }
     } else {
-      insertSession({ date, kind, minutes: meta.duration_s ? Math.round(meta.duration_s / 60) : null, source: 'tonal', effort: ours && /\bEasy\b/i.test(title) ? 'easy' : null, ...meta }, sets);
+      id = insertSession({ date, kind, minutes: meta.duration_s ? Math.round(meta.duration_s / 60) : null, source: 'tonal', effort: ours && /\bEasy\b/i.test(title) ? 'easy' : null, ...meta }, sets);
     }
+    if (matchesSent(sent, {title, at:Date.parse(detail?.beginTime || p.beginTime || a.activityTime), sets}))
+      matching.push({id, sets, duration:meta.duration_s, date});
     imported++;
+  }
+  // An unrelated import must never complete a pending plan. In an ambiguous
+  // batch the actual activities stay in History without an invented match.
+  if (matching.length === 1) {
+    const {id, sets, duration, date} = matching[0];
+    const result = completedResult(sent,id,sets,duration,date,historyFor);
+    kv.set('tonal_handoff', {...sent, result});
+    const {plan, context, day} = live.read();
+    if (!context && day === sent.day && plan && ['kind','minutes','effort'].every(k => plan[k] === sent[k]))
+      live.touch(true);
   }
   return imported;
 }
@@ -417,7 +475,8 @@ const live = liveWorkout(kv, today, parseSession, bad,
   () => ({ ...trainingClock(), prefs: getPrefs() }));
 // Background updates are visible to idle clients without invalidating edits.
 function clientLive({ day, revision, plan, draft } = live.read()) {
-  const update = [tonal.configured(), kv.get('tonal_status')?.at, ha.latestSnapshot, paired ? health.version : null].join('/');
+  const card = handoff();
+  const update = [tonal.configured(), kv.get('tonal_status')?.at, ha.latestSnapshot, paired ? health.version : null, card?.key, card?.status].join('/');
   return {day, revision, plan, draft, update};
 }
 function profileInfo() {
@@ -474,7 +533,7 @@ const routes = {
       nudges: nudges(), benched: Object.entries(benchedMap()).map(([key, until]) => ({ key, name: MOVES[key]?.name || key, until })),
       groups: [...Object.values(PATTERNS).map((g) => ({ ...g, main: true })), ...ACCESSORIES].map((g) => ({ label: g.label, main: !!g.main, moves: g.moves.map((key) => ({ key, name: MOVES[key].name, pref: getPrefs()[key] || 'normal' })) })),
       body, bodyError, shots: db.prepare('SELECT * FROM shots ORDER BY date DESC, id DESC LIMIT 12').all(),
-      tonal: { configured: tonal.configured(), status: kv.get('tonal_status') },
+      tonal: { configured: tonal.configured(), status: kv.get('tonal_status'), handoff:handoff() },
       ha: { configured: ha.configured(), viaSsh: ha.viaSsh, viaSnapshot: ha.viaSnapshot, entities: ha.entities(), fields: HA_FIELDS },
     };
   },
@@ -510,8 +569,14 @@ const routes = {
     const outcome = celebration(db,sets);
     const id = insertSession({ date: today(), kind: session.kind, minutes, source: 'manual', effort: session.effort, title: `${session.title} · ${minutes} min${session.effort === 'easy' ? ' · easy' : ''}`, notes: String(body.notes || '').slice(0, 2000) || null }, sets);
     live.touch(true);
-    const next = decide(today()).kind === 'AERO' ? 'Your next plan starts with conditioning.' :
+    let next = decide(today()).kind === 'AERO' ? 'Your next plan starts with conditioning.' :
       session.equipment === 'bodyweight' ? 'Your next bodyweight circuit is ready in Today.' : 'See your next lift in Today. Your completed sets inform the rotation.';
+    if (session.kind === 'LIFT' && session.equipment !== 'bodyweight' && sets.some(s => s.reps && s.weight > 0)) {
+      const moves = allItems(session).map(({key, sets}) => ({key, sets, id:key, variant:activeVariation(key)}));
+      const result = completedResult({moves, effort:session.effort},id,
+        sets.map(s => ({...s, movementId:s.key})),null,today(),historyFor,true);
+      if (result) next = [result.detail, result.next].join(' ');
+    }
     return { id,celebration:{...outcome,next} };
   },
   // Swap one of today's exercises for another in the same group, and say why.
@@ -544,7 +609,11 @@ const routes = {
   },
   'POST /api/benched/clear': async ({ body }) => { const b = benchedMap(); delete b[body.key]; kv.set('benched', b); return { ok: true }; },
   'GET /api/history': async () => ({ sessions: history() }),
-  'POST /api/sessions/delete': async ({ body }) => { db.prepare('DELETE FROM sessions WHERE id = ?').run(Number(body.id)); return { ok: true }; },
+  'POST /api/sessions/delete': async ({ body }) => {
+    db.prepare('DELETE FROM sessions WHERE id = ?').run(Number(body.id));
+    if (kv.get('tonal_handoff')?.result?.id === Number(body.id)) kv.set('tonal_handoff',null);
+    return {ok:true};
+  },
   'POST /api/shots': async ({ body }) => {
     const date = body.date ?? today();
     const kind = String(body.kind || '').trim().slice(0, 40);
@@ -560,6 +629,12 @@ const routes = {
   },
   'POST /api/ha/refresh': async () => { await ha.body(0); return { ok: true }; },
   'POST /api/tonal/sync': async () => ({ imported: await syncOnce() }),
+  'POST /api/tonal/dismiss': async ({body}) => {
+    const record = currentHandoff();
+    if (!record || record.key !== body.key) throw bad('Today changed. Reload to see the latest workout.');
+    kv.set('tonal_handoff', {...record, dismissed:true});
+    return {ok:true};
+  },
   'GET /api/tonal/check': async () => {
     if (!tonal.configured()) throw bad('Configure Tonal before checking the connection.');
     const list = await tonal.movements(0);
@@ -601,9 +676,11 @@ const routes = {
     const sets = buildTonalSets(session, map, Object.fromEntries(catalog.map(m => [m.id, m])));
     if (!sets.length) throw bad('No movements to send.');
     const title = tonalTitle(session);
-    const res = await tonal.createWorkout(title, sets);
-    if (Object.keys(body.picks || {}).length) saveLinks(saved);
-    return { title, id: res?.id ?? null, skipped: [] };
+    const state = live.read();
+    const versioned = body.revision != null || body.day != null;
+    if (state.context || (versioned && (body.day !== state.day || body.revision !== state.revision)))
+      throw bad('Your workout changed. Review Today again before sending.');
+    return saveTemplate({title, sets, session, map, saved, body});
   },
 };
 
@@ -738,7 +815,13 @@ if (syncHours > 0) {
   const tick = () => {
     if (signingIn || !tonal.configured()) return;
     const last = kv.get('tonal_status');
-    if (last && Date.now() - last.at < Math.max(1, syncHours) * 3600e3) return;
+    const card = handoff();
+    const elapsed = card ? Date.now() - card.sentAt : 0;
+    // Briefly check more often around the expected finish. Retain the usual
+    // schedule for disabled sync, errors, inactive plans and other profiles.
+    const expected = card?.status === 'sent' && last?.ok && elapsed >= card.minutes * 30000 &&
+      elapsed < (card.minutes + 60) * 60000;
+    if (last && Date.now() - last.at < (expected ? 10 * 60000 : Math.max(1, syncHours) * 3600e3)) return;
     if (last && !last.ok && /login failed/i.test(last.error || '')) return;
     syncOnce().catch((e) => console.error('Tonal sync failed:', e.message));
   };
@@ -838,7 +921,7 @@ const handle = async (req, res) => {
         return send(res,415,{error:'Send a JSON object.'});
       const body = req.method === 'POST' ? await readJson(req, healthWrite) : {};
       const result = await handler({ query: Object.fromEntries(url.searchParams), body });
-      if (req.method === 'POST' && !healthWrite && !['/api/live','/api/log','/api/tonal/connect','/api/profile','/api/tonal/push','/api/tonal/sync','/api/ha/refresh'].includes(url.pathname)) live.touch();
+      if (req.method === 'POST' && !healthWrite && !['/api/live','/api/log','/api/tonal/connect','/api/profile','/api/tonal/push','/api/tonal/dismiss','/api/tonal/sync','/api/ha/refresh'].includes(url.pathname)) live.touch();
       if (result && typeof result.csv === 'string' && Object.keys(result).length === 1) return send(res, 200, result.csv, { 'Content-Type': 'text/csv; charset=utf-8' });
       return send(res, 200, result);
     }

@@ -59,7 +59,10 @@ struct LockInToday: Widget {
 
 private extension WidgetSnapshot {
     var plan: String { title.isEmpty ? training : title }
-    var training: String { kind == "AERO" ? "Aero" : "Lift" }
+    var training: String {
+        if onTonal == true { return "Custom" }
+        return kind == "AERO" ? "Aero" : "Lift"
+    }
     var symbol: String { kind == "AERO" ? "waveform.path.ecg" : "dumbbell.fill" }
     var weekSummary: String { "\(weekDone) this week" }
     var recoveryLabel: String { recovery?.capitalized ?? "No reading" }
@@ -93,7 +96,8 @@ private struct TodayCard: View {
     @ViewBuilder private func content(_ day: WidgetSnapshot) -> some View {
         switch family {
         case .accessoryInline:
-            Label(day.doneToday ? "Logged · \(day.weekSummary)" : "\(day.training) · \(day.minutes) min · \(day.recoveryLabel)",
+            let title = day.onTonal == true ? day.plan : day.training
+            Label(day.doneToday ? "Logged · \(day.weekSummary)" : "\(title) · \(day.minutes) min · \(day.recoveryLabel)",
                   systemImage: day.doneToday ? "checkmark.circle.fill" : day.symbol)
         case .accessoryCircular:
             ZStack {

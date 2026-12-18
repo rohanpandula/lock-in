@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { startMock } from '../../test/mock.js';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -38,9 +39,17 @@ async function exercise(t, suite, sources) {
   const port = String(listener.address().port);
   await new Promise(resolve => listener.close(resolve));
 
+  const tonal = {};
+  if (suite === 'SyncTests') {
+    const mock = await startMock();
+    t.after(() => mock.close());
+    tonal.TONAL_AUTH_BASE = tonal.TONAL_API_BASE = 'http://127.0.0.1:' + mock.port;
+    tonal.TONAL_EMAIL = 'test@example.invalid';
+    tonal.TONAL_PASSWORD = 'pw';
+  }
   server = spawn(process.execPath, ['server.js'], {
     cwd, stdio: ['ignore', 'pipe', 'inherit'],
-    env: { DATA_DIR: dir, PORT: port, LOCKIN_HOST: '127.0.0.1', TONAL_SYNC_HOURS: '0',
+    env: { ...tonal, DATA_DIR: dir, PORT: port, LOCKIN_HOST: '127.0.0.1', TONAL_SYNC_HOURS: '0',
       LOCKIN_HA_SNAPSHOT: snapshot, HA_ENTITY_READINESS: 'sensor.test_oura',
       HA_ENTITY_WITHINGS: 'sensor.test_withings' },
   });
