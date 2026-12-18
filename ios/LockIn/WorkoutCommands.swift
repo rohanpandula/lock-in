@@ -7,7 +7,8 @@ extension TrainingStore {
     func actionToken(for item: Exercise, in live: LiveWorkout) -> String {
         let deadline = (timing.restEnd ?? timing.intervalEnd)?.timeIntervalSince1970 ?? 0
         let phase = [deadline, timing.pausedSeconds ?? 0].map { String(Int64(($0 * 1000).rounded())) }
-        let identity = [sessionKey ?? "", item.id, String(live.revision), String(live.checked),
+        let started = Int64(((workoutStartedAt?.timeIntervalSince1970 ?? 0) * 1000).rounded())
+        let identity = [sessionKey ?? "", String(started), item.id, String(live.revision), String(live.checked),
                         String(live.rows(for: item).firstIndex(where: { !$0.done }) ?? -1)] + phase
         return SHA256.hash(data: Data(identity.joined(separator: "|").utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
     }

@@ -46,7 +46,8 @@ struct DraftBackup: Codable {
     @Published var resumeWorkout = false
     @Published var activeBlock = 0
     @Published var activeMovement = 0
-    @Published var tracking = false
+    @Published var workoutStartedAt: Date?
+    var tracking: Bool { workoutStartedAt != nil }
     @Published var displayingActivity = false
     @Published var timing = WorkoutTiming() {
         didSet {

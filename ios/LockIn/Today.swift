@@ -77,8 +77,8 @@ struct TrainingLine<Leading: View, Trailing: View>: View {
 
 struct TodayScreen: View {
     @EnvironmentObject var store: TrainingStore
-    private struct SessionStart: Identifiable { let id: Int }
-    @State private var training: SessionStart?
+    @State private var training = false
+    @State private var previewID: String?
     @State private var review: Plan?
     @State private var replacement: Plan?
     @State private var changing = false
@@ -112,8 +112,8 @@ struct TodayScreen: View {
         .background(Color.ink)
         .refreshable { await store.poll(force: true) }
         .toolbar(.hidden, for: .navigationBar)
-        .fullScreenCover(item: $training) { session in
-            SessionScreen(startAt: session.id)
+        .fullScreenCover(isPresented: $training) {
+            SessionScreen()
                 .onChange(of: store.resumeWorkout, initial: true) { _, requested in
                     // A second activity tap while training must not reopen the
                     // workout after this cover is dismissed.
@@ -134,18 +134,21 @@ struct TodayScreen: View {
 
     private func resumeIfRequested() {
         guard store.resumeWorkout else { return }
-        if training != nil { store.resumeWorkout = false; return }
-        guard let workout = store.workout, !workout.blocks.isEmpty else { return }
+        guard store.workout != nil else { return } // Wait for cold-launch restoration.
+        guard !training, store.tracking else { store.resumeWorkout = false; return }
         if review != nil { review = nil; return }
         if changing { changing = false; return }
-        start(store.activeBlock)
+        training = true
         store.resumeWorkout = false
     }
 
     private func start(_ index: Int) {
-        guard training == nil, let workout = store.workout, !workout.blocks.isEmpty else { return }
+        guard !training, !store.busy, !store.conflict else { return }
+        store.startTracking(index)
+        guard store.tracking else { return }
         store.result = nil
-        training = SessionStart(id: min(max(index, 0), workout.blocks.count - 1))
+        previewID = nil
+        training = true
     }
 
     private func choose(_ plan: Plan) {
@@ -255,6 +258,18 @@ struct TodayScreen: View {
             } label: {
                 HStack { Text(started ? "Resume workout" : "Start workout"); Image(systemName: "arrow.right") }
             }.buttonStyle(LimeButton())
+            if let startedAt = store.workoutStartedAt {
+                TrainingLine {
+                    Label {
+                        Text(startedAt, style: .timer).monospacedDigit()
+                    } icon: { Image(systemName: "timer") }
+                    .accessibilityLabel("Workout time")
+                } trailing: {
+                    Button("Stop timer") { store.finishTracking() }
+                        .frame(minHeight: 44)
+                        .accessibilityHint("Keeps your draft without logging a workout.")
+                }
+            }
             if store.tonalConfigured && !workout.isBodyweight {
                 Button {
                     review = workout.plan
@@ -300,7 +315,10 @@ struct TodayScreen: View {
             VStack(spacing: 0) {
                 ForEach(Array(workout.blocks.enumerated()), id: \.element.id) { index, block in
                     Divider()
-                    Button { start(index) } label: {
+                    let expanded = previewID == block.id
+                    Button {
+                        previewID = expanded ? nil : block.id
+                    } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
                             Text(String(format: "%02d", index + 1)).font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(Color.muted)
@@ -311,9 +329,28 @@ struct TodayScreen: View {
                                     .font(.subheadline.monospacedDigit()).foregroundStyle(Color.muted)
                             }
                             Spacer(minLength: 0)
-                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Color.muted)
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                .font(.caption.bold()).foregroundStyle(Color.muted)
                         }.padding(.vertical, 15).contentShape(Rectangle())
                     }.buttonStyle(.plain)
+                        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                        .accessibilityHint("Shows or hides exercise details.")
+                    if expanded {
+                        VStack(alignment: .leading, spacing: 14) {
+                            ForEach(block.items) { item in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    if block.isPair { Text(item.displayName).font(.subheadline.bold()) }
+                                    ExerciseDetails(item: item, weighted: !workout.isBodyweight)
+                                    if !workout.isBodyweight, let weight = item.suggest?.weight {
+                                        Text("Suggested weight  \(weight.weightText) lb").font(.subheadline)
+                                    }
+                                }
+                            }
+                            Button(store.tracking || store.live?.started == true ? "Resume workout here" : "Start workout here") {
+                                start(index)
+                            }.buttonStyle(.bordered).frame(minHeight: 44)
+                        }.trainingCard().padding(.bottom, 14)
+                    }
                 }
                 Divider()
             }

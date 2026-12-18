@@ -8,6 +8,13 @@ import ActivityKit
 struct WorkoutAttributes: Codable {
     let started: Date
     let session: String
+    // Older builds also created activities when an exercise was just opened.
+    var userInitiated: Bool?
+
+    func canResume(_ state: ContentState) -> Bool {
+        userInitiated ?? (state.completed > 0 || state.restEnd != nil ||
+                          state.intervalEnd != nil || state.pausedSeconds != nil)
+    }
 
     struct ContentState: Codable, Hashable {
         let exercise: String

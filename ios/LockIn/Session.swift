@@ -7,11 +7,9 @@ struct SessionScreen: View {
     @State private var swap: Exercise?
     @State private var confirmLog = false
     @State private var notes = ""
-    @State private var priorDay = ""
     @FocusState private var field: String?
     @ObservedObject private var watch = WatchBridge.shared
     @ObservedObject private var alarms = RestAlerts.shared
-    let startAt: Int
 
     var body: some View {
         NavigationStack {
@@ -20,12 +18,10 @@ struct SessionScreen: View {
                     WorkoutComplete(result: result, done: { dismiss() })
                 } else if let workout = store.workout, let live = store.live {
                     training(workout, live)
-                        .onAppear {
-                            guard priorDay.isEmpty else { return }
-                            priorDay = live.day
-                            store.startTracking(startAt)
+                        .onChange(of: live.day) { _, _ in dismiss() }
+                        .onChange(of: store.tracking) { _, active in
+                            if !active && store.result == nil { dismiss() }
                         }
-                        .onChange(of: live.day) { _, day in if day != priorDay { dismiss() } }
                         .onChange(of: store.dashboard?.week.done) { old, new in
                             if let old, let new, new > old && live.plan == nil && !store.busy { dismiss() }
                         }
@@ -268,18 +264,13 @@ struct SessionScreen: View {
     }
 }
 
-private struct ExerciseEditor: View {
-    @EnvironmentObject var store: TrainingStore
+// Shared by the read-only preview and the active set editor.
+struct ExerciseDetails: View {
     let item: Exercise
-    let paired: Bool
-    var field: FocusState<String?>.Binding
-    let onSwap: () -> Void
-    @State private var confirmSwap = false
-    private var weighted: Bool { store.workout?.isBodyweight != true }
+    let weighted: Bool
 
     var body: some View {
-        let rows = store.live?.rows(for: item) ?? []
-        VStack(alignment: .leading, spacing: 11) {
+        Group {
             Text([item.prescription, item.modeLabel, item.bench, item.straps == true ? "Straps" : nil]
                 .compactMap { $0 }.joined(separator: " · "))
                 .font(.subheadline.weight(.medium)).foregroundStyle(Color.lime)
@@ -295,6 +286,23 @@ private struct ExerciseEditor: View {
                     return "\(load) × \(level.reps)"
                 }.joined(separator: "  ·  ")).font(.footnote.monospacedDigit())
             }
+        }
+    }
+}
+
+private struct ExerciseEditor: View {
+    @EnvironmentObject var store: TrainingStore
+    let item: Exercise
+    let paired: Bool
+    var field: FocusState<String?>.Binding
+    let onSwap: () -> Void
+    @State private var confirmSwap = false
+    private var weighted: Bool { store.workout?.isBodyweight != true }
+
+    var body: some View {
+        let rows = store.live?.rows(for: item) ?? []
+        VStack(alignment: .leading, spacing: 11) {
+            ExerciseDetails(item: item, weighted: weighted)
             if item.aero == true, let first = rows.first {
                 IntervalTimer(item: item)
                 Button {

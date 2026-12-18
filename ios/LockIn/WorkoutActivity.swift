@@ -45,9 +45,8 @@ struct WorkoutTiming: Equatable {
         return ActivityContent(state: state, staleDate: expiry)
     }
 
-    // Never respawn an activity that the user swiped away. Only a new explicit
-    // workout presentation can request one. No push token is requested.
-    func start(key: String, state: Snapshot) {
+    // Re-showing the activity must preserve the workout's original start time.
+    func start(key: String, started: Date, state: Snapshot) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             lastError = "Live Activities are off in iOS settings."
             return
@@ -58,7 +57,7 @@ struct WorkoutTiming: Equatable {
         }
         end()
         do {
-            current = try Workout.request(attributes: WorkoutAttributes(started: .now, session: key),
+            current = try Workout.request(attributes: WorkoutAttributes(started: started, session: key, userInitiated: true),
                                           content: content(state), pushType: nil)
             lastError = nil
         } catch {
@@ -66,13 +65,15 @@ struct WorkoutTiming: Equatable {
         }
     }
 
-    func restore(key: String) -> Snapshot? {
+    func restore(key: String) -> (WorkoutAttributes, Snapshot)? {
         let available = Workout.activities.filter { $0.activityState == .active || $0.activityState == .stale }
-        current = available.filter { $0.attributes.session == key }.max { $0.attributes.started < $1.attributes.started }
+        current = available.filter {
+            $0.attributes.session == key && $0.attributes.canResume($0.content.state)
+        }.max { $0.attributes.started < $1.attributes.started }
         for other in available where other.id != current?.id {
             Task { await other.end(nil, dismissalPolicy: .immediate) }
         }
-        return current?.content.state
+        return current.map { ($0.attributes, $0.content.state) }
     }
 
     func update(_ state: Snapshot) {
@@ -112,9 +113,9 @@ struct WorkoutTiming: Equatable {
     }
     #else
     // The Swift CLI tests exercise the store on macOS, without ActivityKit.
-    func start(key: String, state: Snapshot) {}
+    func start(key: String, started: Date, state: Snapshot) {}
     func update(_ state: Snapshot) {}
-    func restore(key: String) -> Snapshot? { nil }
+    func restore(key: String) -> (WorkoutAttributes, Snapshot)? { nil }
     func end() {}
     func endAll() {}
     #endif
@@ -163,10 +164,14 @@ extension TrainingStore {
         activeMovement = workout.blocks[block].items.firstIndex { $0.id == item.id } ?? 0
     }
 
-    func startTracking(_ index: Int) {
+    // Only an explicit Start or Resume button may begin a session. Browsing a
+    // block, following a link and presenting the editor never start the clock.
+    func startTracking(_ index: Int, now: Date = .now) {
+        guard paired, live != nil, let workout, workout.blocks.indices.contains(index),
+              !workout.blocks[index].items.isEmpty else { return }
         focusBlock(index)
         guard !tracking else { return }
-        tracking = true
+        workoutStartedAt = now
         showActivity()
     }
 
@@ -177,8 +182,8 @@ extension TrainingStore {
     }
 
     func showActivity() {
-        guard allowActivity, let key = sessionKey, let state = activitySnapshot else { return }
-        activity.start(key: key, state: state)
+        guard allowActivity, let started = workoutStartedAt, let key = sessionKey, let state = activitySnapshot else { return }
+        activity.start(key: key, started: started, state: state)
         activityMessage = activity.lastError
         displayingActivity = activityMessage == nil
     }
@@ -186,12 +191,12 @@ extension TrainingStore {
     func restoreTracking() {
         guard !tracking, let key = sessionKey, let workout else { return }
         guard allowActivity else { activity.endAll(); return }
-        guard let state = activity.restore(key: key) else { return }
+        guard let (attributes, state) = activity.restore(key: key) else { return }
         guard workout.blocks.indices.contains(state.block),
               workout.blocks[state.block].items.indices.contains(state.movement),
               workout.blocks[state.block].items[state.movement].name == state.exercise,
               !(live?.plan == nil && state.completed > 0) else { activity.end(); return }
-        tracking = true
+        workoutStartedAt = attributes.started
         displayingActivity = true
         activeBlock = state.block
         activeMovement = state.movement
@@ -203,7 +208,7 @@ extension TrainingStore {
 
     func stopActivity() {
         hideActivity()
-        tracking = false
+        workoutStartedAt = nil
     }
 
     func finishTracking() {

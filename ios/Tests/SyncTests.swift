@@ -60,9 +60,39 @@ struct LockAPIError: Error { let status: Int }
     let first = TrainingStore()
     await first.activate()
     let item = first.workout!.exercises[0]
+    let initial = first.live
+    first.focusBlock(0)
+    first.focusMovement(item)
+    first.showActivity()
+    await first.poll(force: true)
+    first.startTracking(-1)
+    assert(!first.tracking && first.activitySnapshot == nil && !first.displayingActivity)
+    assert(first.timing == WorkoutTiming() && first.live == initial)
+    let started = Date(timeIntervalSince1970: 1_800_000_000)
+    first.startTracking(0, now: started)
+    let fresh = first.activitySnapshot!
+    let legacy = WorkoutAttributes(started: started, session: first.sessionKey!)
+    assert(!legacy.canResume(fresh))
+    let explicit = WorkoutAttributes(started: started, session: first.sessionKey!, userInitiated: true)
+    assert(explicit.canResume(fresh))
+    first.hideActivity()
+    first.showActivity()
+    first.startTracking(0, now: started + 120)
+    assert(first.workoutStartedAt == started)
+    first.finishTracking()
+    assert(!first.tracking && !first.displayingActivity && first.live == initial)
+    first.startTracking(0, now: started + 180)
+    assert(first.activitySnapshot!.token != fresh.token)
+    do {
+        try await first.performWorkoutAction("completeSet", token: fresh.token)
+        assertionFailure("An earlier workout's control was accepted after stopping")
+    } catch is TrainingIssue {}
+    assert(first.live == initial)
+    print("Idle browsing, explicit starts, legacy previews and stale timer controls passed")
     first.startTracking(0)
     first.timing.rest(45, for: item)
     let rest = first.activitySnapshot!
+    assert(legacy.canResume(rest))
     assert(rest.exercise == item.name && rest.completed == 0 && rest.total == first.workout!.count)
     assert(rest.restEnd != nil && rest.intervalEnd == nil)
     first.timing.restEnd = rest.restEnd!.addingTimeInterval(15)
@@ -75,6 +105,7 @@ struct LockAPIError: Error { let status: Int }
     first.edit(row, in: item, at: 0)
     let progress = first.activitySnapshot!
     assert(progress.completed == 1)
+    assert(legacy.canResume(progress))
     let serialized = String(decoding: try JSONEncoder().encode(progress), as: UTF8.self)
     for key in ["weight", "notes", "readiness", "token", "reps", "customName"] {
       assert(!serialized.contains("\"" + key + "\""))
@@ -92,6 +123,7 @@ struct LockAPIError: Error { let status: Int }
     let second = TrainingStore()
     await second.activate()
     assert(!second.offline && !second.dirty && second.live?.checked == 1)
+    assert(!second.tracking && second.activitySnapshot == nil)
     let cleared = try DraftBackup.load()
     assert(cleared == nil)
     print("Offline edit, relaunch, retry and local cleanup passed")
@@ -190,7 +222,14 @@ struct LockAPIError: Error { let status: Int }
     assert(remote.activeMovement == 1 && remote.activitySnapshot?.exercise == b.name)
     assert(remote.timing.restEnd == nil)
     await remote.save()
+    let savedDraft = remote.live
     remote.finishTracking()
+    assert(!remote.tracking && remote.live == savedDraft && remote.live?.checked == 1)
+    assert(remote.timing == WorkoutTiming() && remote.activitySnapshot == nil)
+    do {
+        _ = try await remote.activeCommandTarget()
+        assertionFailure("Stopped timer still enabled a workout command")
+    } catch is TrainingIssue {}
     remote.startTracking(0)
     assert(remote.activeMovement == 1)
     let message = try await remote.performWorkoutAction("completeSet", token: remote.activitySnapshot!.token)

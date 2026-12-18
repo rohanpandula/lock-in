@@ -45,15 +45,15 @@ The native SwiftUI app for iOS 17 and later uses the same pairing codes, workout
 These previews use sample plans rendered from the SwiftUI components on macOS. System bars and font sizes vary on the device.
 
 - **Today** shows the week's sessions, highlights the target muscles and lets you choose time, effort and exercise replacements.
-- **Training** includes rest and interval timers, per-set checkmarks, weight suggestions and a review before logging. Start a session or open any exercise directly.
+- **Training** includes rest and interval timers, per-set checkmarks, weight suggestions and a review before logging. Tap a block to preview the exercises, then choose **Start workout here** to begin at that block.
 - **History and Body** show completed sessions and the recovery trend. **Setup** manages devices, exercise preferences, Tonal and Home Assistant.
 - **Sync** keeps the pairing credential in the device Keychain. Unsent sets have a file-protected local copy excluded from backups. The app removes that copy after the server acknowledges it. A conflicting edit requires a choice before the app discards local changes.
 
 ### Workout Live Activity
 
-Open a workout to start a [Live Activity](https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities). Tap it to resume the selected block. The Lock Screen and Dynamic Island show progress, elapsed time, rest countdowns or the remaining time for an Aero block. The app sends the standard exercise name and omits weights, reps, notes, custom names and recovery data.
+Tap **Start workout** or **Resume workout** to begin timing and show a [Live Activity](https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities). Expanding an exercise on Today only previews it. Tapping the Live Activity returns to an active workout. The Lock Screen and Dynamic Island show progress, elapsed time, rest countdowns or the remaining time for an Aero block. The app sends the standard exercise name and omits weights, reps, notes, custom names and recovery data.
 
-Minimizing the workout leaves the activity running. **End Live Activity** stops it without logging your workout. Logging, replacing the plan or disconnecting the device also stops it. Disable automatic display in **Setup → Live Activities**. The countdowns run locally using system time. Changes from a different device appear when the phone next syncs with the server. The server does not send ActivityKit push notifications.
+Minimizing keeps the timer running. On Today, **Stop timer** ends timing and keeps your draft without logging a workout. In the workout, **End Live Activity** hides the Lock Screen display while timing continues. Logging, replacing the plan or disconnecting the device also stops it. Disable automatic display in **Setup → Live Activities**. The countdowns run locally using system time. Changes from a different device appear when the phone next syncs with the server. The server does not send ActivityKit push notifications.
 
 ### Hands-free training
 
