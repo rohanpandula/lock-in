@@ -585,6 +585,44 @@ async function connectedFlow() {
   console.log('Passed delayed device responses, import recovery, manual clock, Aero review, save retry protection, re-opening, result sync, dismissal and sensor retry.');
 }
 
+async function changedProfile(local) {
+  const current = async () => local ? JSON.parse(localStorage.getItem('lk:browser:v1')).profile :
+    (await (await fetch('/api/profile')).json()).profile;
+  document.querySelector('.profile-edit').closest('button').click();
+  input('#modal [name=minutes]',60);
+  const previous = await current();
+  const fresh = {...previous, minutes:45, experience:'advanced'};
+  if (local) {
+    const {browserLog} = await import('../public/browser-log.js');
+    const secondTab = await browserLog();
+    secondTab('/api/profile', {...fresh,previous});
+  } else {
+    const response = await fetch('/api/profile', {method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...fresh,previous})});
+    assert.ok(response.ok);
+  }
+  await click('Save preferences');
+  await until(()=>button('Review latest'));
+  assert.deepEqual(await current(), fresh);
+  assert.equal(document.querySelector('#modal [name=minutes]').value,'60');
+  assert.match(text('#modal'), local ? /another tab/ : /another device/);
+  await click('Review latest');
+  await until(()=>button('Save preferences'));
+  assert.equal(document.querySelector('#modal [name=minutes]').value,'45');
+  assert.equal(document.querySelector('#modal [name=experience]').value,'advanced');
+  await click('Close');
+  const edit = document.querySelector('.profile-edit').closest('button');
+  assert.match(edit.textContent,/Experienced lifter · 45 min/);
+  assert.equal(document.activeElement, edit);
+  assert.deepEqual(await current(), fresh);
+  edit.click();
+  assert.equal(document.querySelector('#modal [name=minutes]').value,'45');
+  input('#modal [name=minutes]',20);
+  await click('Save preferences');
+  await until(()=>document.querySelector('#modal').hidden);
+  assert.deepEqual(await current(), {...fresh,minutes:20});
+}
+
 async function firstRun() {
   await openPage();
   assert.match(text(),/How do you want to start/);
@@ -675,6 +713,8 @@ async function firstRun() {
   console.log('Passed sample, local persistence, paired sets, review and bodyweight.');
 
   await click('Setup');
+  await changedProfile(true);
+  assert.ok(!requests.slice(1).some(path=>path.startsWith('/api/')));
   await click('Pair this device');
   await until(()=>document.querySelector('.pair-code'));
   input('.pair-code','12345678');
@@ -748,6 +788,8 @@ async function firstRun() {
   await click('Setup');
   assert.doesNotMatch(text(),/Invite someone/);
   console.log('Passed separate log and restricted owner controls.');
+  await changedProfile(false);
+  console.log('Passed simultaneous profile edits across tabs and paired devices.');
 }
 try {
   assert.ok(await ready,'Test server failed to start');

@@ -38,6 +38,7 @@ docker compose exec lockin node src/pairing.js
 
 ### Continue or correct an entry
 
+- **Training preferences** follow your paired log. If another device saves while your editor is open, **Review latest** loads its choices and replaces your unsaved edits. Change only what you still want to update and save again. The same applies to two tabs sharing a browser log. Update the server and both clients for this check to apply.
 - **After midnight** a paired workout or a workout saved in this browser keeps its original date for up to four hours after the latest edit. The draft needs a set, a number or a note. A preview alone expires at midnight. Check the date in Today and the save prompt before logging.
 - **History** starts with your latest 40 sessions. Select **Show earlier workouts** to continue. In **Body**, the latest 12 shots appear first. If you just added an older date, it also appears under **Last added** until you reach its place in the list. Use **Show earlier shots** to continue.
 - **When a page fails to load**, the list stays available. Try the same button again. Before deleting, check the date and details in the confirmation. You can cancel to keep the entry.

@@ -2,15 +2,23 @@ import SwiftUI
 import CoreImage.CIFilterBuiltins
 
 struct TrainingLogInfo: Decodable {
-    struct Profile: Decodable {
+    struct Profile: Codable {
         let goal: PhoneProfile.Goal
         let experience: PhoneProfile.Experience
         let equipment: PhoneProfile.Gear
         let minutes: Int
         let completed: Bool
-        var editable: PhoneProfile {
-            PhoneProfile(goal: goal, experience: experience, minutes: minutes, equipment: equipment)
+        var editable: Edit {
+            Edit(goal: goal, experience: experience, equipment: equipment, minutes: minutes, previous: self)
         }
+    }
+    // Keep the original choices with this edit, even if Today updates behind the sheet.
+    struct Edit: Encodable {
+        var goal: PhoneProfile.Goal
+        var experience: PhoneProfile.Experience
+        var equipment: PhoneProfile.Gear
+        var minutes: Int
+        let previous: Profile
     }
     struct Recap: Decodable {
         let workouts, sets: Int
@@ -49,10 +57,11 @@ struct TrainingProfileCard: View {
     @State private var showForm = false
     @State private var expanded = false
     @State private var failed = false
+    @State private var retry = 0
     @State private var connect = false
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let info {
+            if let info, !failed {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(info.name).kicker()
                     if info.profile.completed {
@@ -84,12 +93,13 @@ struct TrainingProfileCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .trainingCard()
-                .sheet(isPresented: $showForm) {
-                    ProfileEditor(profile: info.profile.editable) { self.info = $0 }
-                }
-                .sheet(isPresented: $connect) { GuidedTonalView() }
             } else if failed {
-                Button { Task { await load() } } label: {
+                Text("Couldn’t load your current preferences.").foregroundStyle(.orange)
+                Button {
+                    info = nil
+                    failed = false
+                    retry += 1
+                } label: {
                     Text("Retry training preferences").frame(minHeight: 44)
                 }
             } else {
@@ -97,7 +107,16 @@ struct TrainingProfileCard: View {
                     .frame(maxWidth: .infinity).padding(.vertical)
             }
         }
-        .task(id: store.changeID) { await load() }
+        .sheet(isPresented: $showForm) {
+            if let info {
+                ProfileEditor(profile: info.profile.editable) { updated in
+                    self.info = updated
+                    failed = false
+                }
+            }
+        }
+        .sheet(isPresented: $connect) { GuidedTonalView() }
+        .task(id: [store.changeID, retry]) { await load() }
     }
     private func load() async {
         do {
@@ -116,10 +135,15 @@ struct TrainingProfileCard: View {
 private struct ProfileEditor: View {
     @EnvironmentObject private var store: TrainingStore
     @Environment(\.dismiss) private var dismiss
-    @State var profile: PhoneProfile
+    @State var profile: TrainingLogInfo.Edit
     let onSave: (TrainingLogInfo) -> Void
     @State private var saving = false
     @State private var errorText: String?
+    @State private var outdated = false
+    private var action: String {
+        if outdated { return saving ? "Loading preferences…" : "Review latest" }
+        return saving ? "Saving…" : "Save my plan"
+    }
     var body: some View {
         NavigationStack {
             Form {
@@ -130,7 +154,7 @@ private struct ProfileEditor: View {
                     Picker("Experience", selection: $profile.experience) {
                         ForEach(PhoneProfile.Experience.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                }
+                }.disabled(saving || outdated)
                 Section {
                     Picker("Equipment", selection: $profile.equipment) {
                         ForEach(PhoneProfile.Gear.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -140,26 +164,38 @@ private struct ProfileEditor: View {
                     }.pickerStyle(.segmented)
                 } header: { Text("Your usual setup") } footer: {
                     Text("These choices apply across the devices paired to this log. Finish your active workout before changing them.")
-                }
+                }.disabled(saving || outdated)
                 if let errorText { Text(errorText).foregroundStyle(.orange) }
-                Button(saving ? "Saving…" : "Save my plan") { save() }
-                    .buttonStyle(LimeButton()).disabled(saving || store.hasPendingEdits)
+                Button(action) { save() }
+                    .buttonStyle(LimeButton()).disabled(saving || (!outdated && store.hasPendingEdits))
             }
             .navigationTitle("Training preferences").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Cancel") { dismiss() }.disabled(saving) }
         }.interactiveDismissDisabled(saving)
     }
     private func save() {
+        guard !saving else { return }
         saving = true
         errorText = nil
         Task {
             defer { saving = false }
             do {
+                if outdated {
+                    let latest: TrainingLogInfo = try await store.api.get("/api/profile")
+                    profile = latest.profile.editable
+                    outdated = false
+                    onSave(latest)
+                    await store.refresh()
+                    return
+                }
                 let result: TrainingLogInfo = try await store.api.post("/api/profile", profile)
                 onSave(result)
                 await store.refresh()
                 dismiss()
-            } catch { errorText = error.localizedDescription }
+            } catch {
+                if (error as? LockAPIError)?.status == 412 { outdated = true }
+                errorText = error.localizedDescription
+            }
         }
     }
 }

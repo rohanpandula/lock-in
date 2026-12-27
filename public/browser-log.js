@@ -1,6 +1,6 @@
 // A single browser log, independent of every server profile. No cookies, user
 // data or API calls are sent to the server when working in this log.
-import { currentDraft, hasDraft } from './draft.js?v=20261227';
+import { currentDraft, hasDraft, needsProfileSave } from './draft.js?v=20261227-2';
 
 const logKey = 'lk:browser:v1';
 const selectedKey = 'lk:browser:active';
@@ -152,11 +152,15 @@ export async function browserLog(profile, current = () => true) {
           log.draft=body.draft; log.plan=body.plan; log.notes=body.notes || '';
           if (hasDraft(log)) log.editedAt=Date.now();
           break;
-        case '/api/profile':
+        case '/api/profile': {
           if (hasDraft(log)) throw new Error('Finish your current workout before changing preferences.');
-          log.profile={...body,completed:true}; log.draft={}; log.plan=null; log.notes='';
+          const {previous,...settings}=body;
+          settings.completed=true;
+          if (!needsProfileSave(log.profile, previous, settings, 'in another tab')) return profileInfo(log);
+          log.profile=settings; log.draft={}; log.plan=null; log.notes='';
           result=profileInfo(log);
           break;
+        }
         case '/api/log':
           result=record(log, workout(log,templates,new URLSearchParams(body)),body);
           break;

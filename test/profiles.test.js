@@ -282,3 +282,31 @@ test('personal records compare earlier sets for the same reps and mode inside a 
   assert.match(records[0], /65 lb × 8/);
   assert.deepEqual(await log(phone, 62, 8), []);
 });
+
+test('a stale preferences form cannot replace another device’s plan or reset a newer preview', async t => {
+  const {owner, api, pair, restart} = await start(t, true, true);
+  const phone = await pair(await api(owner, 'devices/code', {}), 'Paired phone');
+  const previous = (await api(owner, 'profile')).profile;
+  const update = {goal:'consistency', experience:'advanced', equipment:'bodyweight', minutes:45, previous};
+  const changed = (await api(phone, 'profile', update)).profile;
+  assert.deepEqual(changed, {goal:'consistency', experience:'advanced', equipment:'bodyweight', minutes:45, completed:true});
+  await restart();
+  const live = await api(phone, 'live');
+  const plan = {kind:'LIFT', minutes:20, effort:'easy'};
+  const preview = await api(phone, 'live', {...live, plan});
+  const rejected = await api(owner, 'profile', {...previous, previous, minutes:60}, 412);
+  assert.match(rejected.error, /another device/i);
+  assert.deepEqual((await api(owner, 'profile')).profile, changed);
+  assert.deepEqual((await api(owner, 'profile', update)).profile, changed);
+  const retained = await api(owner, 'live');
+  assert.equal(retained.revision, preview.revision);
+  assert.deepEqual(retained.plan, plan);
+  for (const wrong of [{...changed,goal:'strength'}, {...changed,experience:'regular'}, {...changed,equipment:'full'},
+    {...changed,minutes:20}, {...changed,completed:false}, {}, null]) {
+    await api(owner, 'profile', {...changed, previous:wrong, minutes:60}, 412);
+  }
+  const result = await api(owner, 'profile', {...changed, previous:changed, minutes:60});
+  assert.deepEqual(result.profile, {...changed, minutes:60});
+  assert.equal((await api(phone, 'state')).next.minutes, 60);
+  assert.equal((await api(phone, 'live')).plan, null);
+});

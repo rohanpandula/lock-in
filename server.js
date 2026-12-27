@@ -7,6 +7,7 @@ import { pairing, invite } from './src/pairing.js';
 import { workoutGoal, completedResult, sentMatch, receipt } from './src/handoff.js';
 import { matchManualImports } from './src/reconcile.js';
 import { liveWorkout } from './src/live.js';
+import { needsProfileSave } from './public/draft.js';
 import { limitText } from './public/text.js';
 import { atomic, saveReceipts, validRequestId } from './src/receipts.js';
 import fs from 'node:fs';
@@ -617,6 +618,7 @@ const routes = {
   'POST /api/profile': async ({body}) => {
     const settings = preferences(body,bad);
     if (live.read().context) throw new HttpError(409,'Finish your active workout before changing your plan.');
+    if (!needsProfileSave(profile(), body.previous, settings)) return profileInfo();
     kv.set('training_profile',settings);
     live.touch(true);
     return profileInfo();

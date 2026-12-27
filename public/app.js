@@ -1,6 +1,6 @@
 import {brand, icon, vector, h, seg} from './ui.js';
-import {onboarding, profileForm, profileSummary, takeInvite} from './welcome.js?v=20261227-2';
-import {browserLog, browserMode, leaveBrowserLog, hasBrowserLog} from './browser-log.js?v=20261227-4';
+import {onboarding, profileForm, profileSummary, takeInvite} from './welcome.js?v=20261227-3';
+import {browserLog, browserMode, leaveBrowserLog, hasBrowserLog} from './browser-log.js?v=20261227-5';
 import { anatomy } from './anatomy.js';
 import { limitText } from './text.js?v=20261227';
 
@@ -1250,13 +1250,19 @@ async function openTonalPush(event) {
   }
 }
 
-function editProfile(first=false) {
+function editProfile(first=false, reviewed=false) {
   const info=S.profile;
   const guided=first===true;
-  showSheet('Personalize your plan',
+  const skip=guided && h('button',{class:'quiet-action',onclick:closeSheet},'Use defaults for now');
+  showSheet(reviewed?'Latest preferences':'Personalize your plan',
     h('p',{class:'small dim'},'Choose your usual training setup. You can change the time and effort on Today.'),
     profileForm(info.profile,async (settings,form)=>{
-      S.profile=await api('/api/profile',settings);
+      try {
+        S.profile=await api('/api/profile',{...settings,previous:info.profile});
+      } catch (error) {
+        if (skip && error.status===412) skip.remove();
+        throw error;
+      }
       if (!form.isConnected) return;
       alternatives.clear();
       try {
@@ -1278,8 +1284,16 @@ function editProfile(first=false) {
       render();
       if (guided && !S.st.tonal.configured && !bodyweight()) welcomeTonal();
       else toast('Preferences saved. Your plan is ready.');
-    },guided?'Build my plan':'Save preferences'),
-    guided && h('button',{class:'quiet-action',onclick:closeSheet},'Use defaults for now'));
+    },guided?'Build my plan':'Save preferences',async form=>{
+      // Update the plan behind the sheet too, in case review ends with Cancel.
+      if (!await refresh()) throw new Error('The plan changed again. Review the latest preferences to continue.');
+      if (!form.isConnected) return;
+      alternatives.clear();
+      render();
+      sheetLaunch=view.querySelector('.profile-edit')?.closest('button');
+      editProfile(false,true);
+    }),
+    skip);
 }
 
 function profileSettings() {

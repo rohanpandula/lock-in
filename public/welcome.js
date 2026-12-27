@@ -38,23 +38,35 @@ function pending(scope, submit, message) {
   };
 }
 
-export function profileForm(initial, save, label='Save preferences') {
+export function profileForm(initial, save, label='Save preferences', review) {
   const field = (text, key, options) => h('label',{class:'field'},h('span',{},text),
     h('select',{name:key}, Object.entries(options).map(([value,title]) =>
       h('option',{value, selected:String(initial[key])===value},title))));
   const issue = h('p',{class:'small warn',role:'alert'});
   const submit = primary(label);
+  let outdated = false;
   const form = h('form', {class:'profile-form', onsubmit:async e => {
     e.preventDefault();
     if (submit.disabled) return;
     const body = Object.fromEntries(new FormData(form));
     body.minutes = Number(body.minutes);
     const dialog = form.closest('[role=dialog]');
-    const restore = pending(dialog || form, submit, dialog ? 'Saving preferences…' : 'Loading plan…');
+    const restore = pending(dialog || form, submit, outdated ? 'Loading preferences…' : dialog ? 'Saving preferences…' : 'Loading plan…');
     issue.textContent = '';
-    try { await save(body, form); }
-    catch (err) { issue.textContent = err.message; }
-    finally { restore(); }
+    try {
+      if (outdated) await review(form);
+      else await save(body, form);
+    } catch (err) {
+      issue.textContent = err.message;
+      if (review && err.status===412) outdated=true;
+    } finally {
+      restore();
+      if (outdated && form.isConnected) {
+        for (const field of form.querySelectorAll('select')) field.disabled=true;
+        submit.textContent='Review latest';
+        submit.focus();
+      }
+    }
   }},field('Main goal','goal',goals),field('Experience','experience',levels),
   field('Usual workout','minutes',{20:'20 minutes',45:'45 minutes',60:'60 minutes'}),
   field('Equipment','equipment',gear),issue,submit);
