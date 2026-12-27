@@ -51,7 +51,7 @@ struct TrainingProfileCard: View {
     @State private var failed = false
     @State private var connect = false
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 0) {
             if let info {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(info.name).kicker()
@@ -64,8 +64,10 @@ struct TrainingProfileCard: View {
                         Text("Choose a goal, your experience, equipment and usual workout length. You can adjust today’s session anytime.")
                             .font(.subheadline).foregroundStyle(Color.muted)
                     }
-                    Button(info.profile.completed ? "Edit training preferences" : "Personalize my plan") { showForm = true }
-                        .frame(minHeight: 44).disabled(store.hasPendingEdits)
+                    Button { showForm = true } label: {
+                        Text(info.profile.completed ? "Edit training preferences" : "Personalize my plan")
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }.disabled(store.hasPendingEdits)
                     if !settings {
                         if info.progress.phase == "syncing" {
                             ImportProgress(progress: info.progress)
@@ -86,8 +88,13 @@ struct TrainingProfileCard: View {
                     ProfileEditor(profile: info.profile.editable) { self.info = $0 }
                 }
                 .sheet(isPresented: $connect) { GuidedTonalView() }
-            } else if failed && settings {
-                Button("Retry training preferences") { Task { await load() } }
+            } else if failed {
+                Button { Task { await load() } } label: {
+                    Text("Retry training preferences").frame(minHeight: 44)
+                }
+            } else {
+                ProgressView("Loading training preferences…").font(.subheadline)
+                    .frame(maxWidth: .infinity).padding(.vertical)
             }
         }
         .task(id: store.changeID) { await load() }
@@ -261,9 +268,9 @@ struct GuidedTonalView: View {
 struct PairCodeImage: View {
     let code: String
     private var qr: UIImage? {
-        guard let host = Bundle.main.object(forInfoDictionaryKey: "WANHost") as? String, !host.isEmpty else { return nil }
+        guard let link = PairInvite.link(for: code) else { return nil }
         let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data("https://\(host)/#pair=\(code)".utf8)
+        filter.message = Data(link.utf8)
         filter.correctionLevel = "M"
         guard let source = filter.outputImage, let output = CIContext().createCGImage(source, from: source.extent) else { return nil }
         return UIImage(cgImage: output)

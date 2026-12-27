@@ -32,3 +32,17 @@ test('easy day and unweighted results never promise a load increase', () => {
   assert.match(result.next,/usual working weights/);
   assert.doesNotMatch(completedResult(plan,7,[{movementId:'press',weight:null,reps:12}],0,'2026-12-14',()=>[]).next,/lb/);
 });
+
+test('completion advice explains which part of a top-rep goal is still missing', () => {
+  const plan = {moves:[{key:'incline',id:'press',sets:3}]};
+  const receipt = (weights,reps = 12,manual = false) => completedResult(plan,7,
+    weights.map(weight => ({movementId:'press',name:'Press',weight,reps})),360,'2026-12-14',()=>[],manual).next;
+  for (const manual of [false,true]) {
+    assert.match(receipt([40],12,manual),/3 (working )?sets/);
+    assert.match(receipt([40,30,30],12,manual),/same weight/);
+    assert.match(receipt([1000,1000,1000],12,manual),/maximum weight/);
+    assert.doesNotMatch(receipt([1000,1000,1000],12,manual),/1004|build toward/i);
+    assert.match(receipt([40,40,40],11,manual),/12 reps/);
+    assert.match(receipt([40,40,40],12,manual),/42 lb/);
+  }
+});

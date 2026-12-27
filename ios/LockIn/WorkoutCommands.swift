@@ -6,7 +6,9 @@ extension TrainingStore {
     // no authentication value. A stale tap cannot select a different set.
     func actionToken(for item: Exercise, in live: LiveWorkout) -> String {
         let deadline = (timing.restEnd ?? timing.intervalEnd)?.timeIntervalSince1970 ?? 0
-        let phase = [deadline, timing.pausedSeconds ?? 0].map { String(Int64(($0 * 1000).rounded())) }
+        // A stored zero is finished. Reset clears it and must retire that command.
+        let paused = timing.pause(for: item.id)
+        let phase = [deadline, paused == 0 ? -1 : paused ?? 0].map { String(Int64(($0 * 1000).rounded())) }
         let started = Int64(((workoutStartedAt?.timeIntervalSince1970 ?? 0) * 1000).rounded())
         let identity = [sessionKey ?? "", String(started), item.id, String(live.revision), String(live.checked),
                         String(live.rows(for: item).firstIndex(where: { !$0.done }) ?? -1)] + phase
@@ -19,7 +21,7 @@ extension TrainingStore {
     }
 
     func activeCommandTarget() async throws -> (WorkoutAttributes.ContentState, Exercise) {
-        guard paired else { throw TrainingIssue("Unlock your iPhone and open Lock In to reconnect.") }
+        guard paired else { throw TrainingIssue("Unlock your device and open Lock In to reconnect.") }
         if workout == nil { await activate() }
         guard !busy, !editing, !conflict, !saving, tracking, let workout, let state = activitySnapshot else {
             throw TrainingIssue("Start or resume your workout in Lock In and finish any edits first.")
@@ -27,11 +29,23 @@ extension TrainingStore {
         return (state, workout.blocks[state.block].items[state.movement])
     }
 
+    func addRestTime(_ seconds: Int) {
+        guard let end = timing.restEnd, (1...300).contains(seconds) else { return }
+        let before = activitySnapshot?.token
+        timing.restEnd = max(end, Date()).addingTimeInterval(Double(seconds))
+        if let before, !before.isEmpty, let after = activitySnapshot?.token, !after.isEmpty {
+            extendedRest = (before, after)
+        }
+    }
+
     @discardableResult
     func performWorkoutAction(_ action: String, token: String, reps: Int? = nil,
                               pounds: Double? = nil, seconds: Int = 15) async throws -> String {
         let (state, item) = try await activeCommandTarget()
-        guard !token.isEmpty, token == state.token, token == activitySnapshot?.token,
+        // ActivityKit can deliver Skip from the frame visible just before +15.
+        // Permit only that transition. A new set, rest, or edit expires it.
+        let sameRest = action == "skipRest" && extendedRest?.before == token && extendedRest?.after == state.token
+        guard !token.isEmpty, (token == state.token || sameRest), state.token == activitySnapshot?.token,
               !editing, !busy, !conflict, !saving, let live else {
             throw TrainingIssue("The exercise changed. Check the current set and try again.")
         }
@@ -40,11 +54,11 @@ extension TrainingStore {
         case "extendRest":
             guard let end = timing.restEnd, (1...300).contains(seconds),
                   end.timeIntervalSinceNow < 900 else { throw TrainingIssue("Start a rest first. Add up to five minutes at once.") }
-            timing.restEnd = max(end, Date()).addingTimeInterval(Double(seconds))
+            addRestTime(seconds)
             result = "Added \(seconds) seconds."
         case "skipRest":
             guard timing.restEnd != nil else { throw TrainingIssue("There’s no rest to skip.") }
-            timing = .init()
+            timing.stopClock()
             result = "Rest ended."
         case "toggleInterval":
             guard state.isInterval, timing.remaining(for: item, now: .now) > 0 else {
@@ -54,7 +68,7 @@ extension TrainingStore {
             result = timing.intervalEnd == nil ? "Paused." : "Intervals running."
         case "nextMove":
             guard let next = nextMovement(after: item) else { throw TrainingIssue("No other unfinished exercises.") }
-            timing = .init()
+            timing.suspend()
             focusMovement(next)
             result = "Next up, \(next.name)."
         case "completeSet":
@@ -83,12 +97,12 @@ extension TrainingStore {
             row.done = true
             edit(row, in: item, at: index)
             if let current = activitySnapshot {
-                if current.completed == current.total { result += " All done. Finish on your phone." }
+                if current.completed == current.total { result += " All done. Finish in Lock In." }
                 else if current.restEnd != nil { result += " Rest \(item.rest) seconds. Next up, \(current.exercise)." }
                 else { result += " Next up, \(current.exercise)." }
             }
             await save()
-            guard paired else { throw TrainingIssue("Reconnect your phone and review the saved draft.") }
+            guard paired else { throw TrainingIssue("Reconnect and review the saved draft in Lock In.") }
         default:
             throw TrainingIssue("Unknown workout action.")
         }
@@ -98,7 +112,7 @@ extension TrainingStore {
         await RestAlerts.shared.setDeadline(timing.restEnd)
         await activity.flush()
         #endif
-        if conflict { throw TrainingIssue("Another device made a change. Review the draft on your phone.") }
+        if conflict { throw TrainingIssue("Another device made a change. Review the draft in Lock In.") }
         return dirty ? "\(result) Waiting to sync." : result
     }
 }

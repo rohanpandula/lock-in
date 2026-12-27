@@ -22,8 +22,22 @@ function fixture(t) {
       .run(lastInsertRowid, i, key, weight, reps, mode, variant, variant);
   };
   const insights = (args = {}) => trainingInsights({ db, kv, date: sunday, ...args });
-  return {add, kv, insights};
+  return {add, db, kv, insights};
 }
+
+test('weekly review keeps planned minutes separate from trainer time', t => {
+  const { add, db, insights } = fixture(t);
+  add(sunday,'deadlift',40);
+  const single = insights().coach;
+  assert.deepEqual([single.plannedMinutes, single.recordedSeconds, single.minutes], [20, 0, 20]);
+  const timed = db.prepare("INSERT INTO sessions(date, kind, minutes, duration_s, source, created_at, effort) VALUES(?, 'LIFT', ?, ?, 'tonal', ?, 'normal')");
+  timed.run(sunday,20,2500,sunday);
+  timed.run(sunday,30,1800,sunday);
+  const { coach, load } = insights();
+  for (const part of [coach, load]) {
+    assert.deepEqual([part.plannedMinutes, part.recordedSeconds, part.minutes], [20, 4300, 92]);
+  }
+});
 
 test('zone totals validate the whole request before writing, replace days and expire on day 29', () => {
   const kv = new Map();
@@ -84,7 +98,7 @@ test('Sunday recap uses server calendar weeks, matched sets, known muscles and d
   assert.equal(coach.gains.length,1);
   assert.match(coach.gains[0], /Bench Press.*100 lb.*up 10 lb/);
   assert.deepEqual([coach.readiness,coach.sleepHours,coach.hrv], [80,7.5,49]);
-  assert.match(coach.trend[0], /readiness \+10 points/);
+  assert.deepEqual(coach.trend,['readiness +10 points','sleep unchanged','HRV unchanged']);
   assert.doesNotMatch(JSON.stringify(coach),/private name|not for coaching|sensor\.|sample/i);
   const monday = insights({ date:'2026-12-14',entities,zones });
   assert.deepEqual(monday.coach,{...coach,sunday:false});
@@ -101,6 +115,12 @@ test('no false progress between exercise variants, rep counts, modes and easy se
   add('2026-12-07','bench',80,{effort:'easy'});
   assert.deepEqual(insights().coach.gains,[]);
   assert.deepEqual(insights().load.reasons,[]);
+  const recap = () => insights().coach.highlights.join(' ');
+  assert.match(recap(),/No matching sets/);
+  assert.doesNotMatch(recap(),/No heavier sets/);
+  add('2026-12-07','bench',70);
+  assert.match(recap(),/No heavier sets/);
+  assert.doesNotMatch(recap(),/No matching sets/);
 });
 
 test('a volume increase combines with zone 4–5 work or recent repeated muscle groups', t => {
@@ -145,4 +165,36 @@ test('HRV is a corroborating trend only, in ms, with fresh dated nights and a pe
     assert.equal(result.suggestedMinutes,45);
   }
   assert.equal(recovery({...body, readiness:{value:88,at:now.toISOString()}},now).source,'oura');
+});
+
+test('bodyweight recaps use known groups and suggest training without extra equipment', t => {
+  const { add, kv, insights } = fixture(t);
+  kv.set('training_profile', { equipment: 'bodyweight' });
+  add(sunday, 'bwSquat', null);
+  const first = insights();
+  assert.deepEqual(first.load.muscles, ['Quads']);
+  assert.equal(first.load.weightedDays, 0);
+  assert.equal(first.coach.volumeLb, 0);
+  assert.doesNotMatch(first.coach.next, /resistance|Aero|weight(s)? on/i);
+  add(sunday, 'bwBridge', null);
+  add(sunday, 'bwPush', null);
+  const { coach } = insights();
+  assert.deepEqual(coach.muscles, ['Chest', 'Hamstrings and glutes', 'Quads']);
+  assert.doesNotMatch(coach.next, /Aero|resistance/i);
+  assert.doesNotMatch(coach.highlights.join(' '), /heavier sets|No muscle groups/i);
+});
+
+test('midweek review keeps the completed dates and moves the recommendation to this week', t => {
+  const { add, kv, insights } = fixture(t);
+  const onWednesday = () => insights({ date:'2026-12-16' }).coach;
+  assert.match(onWednesday().highlights[0], /last week/);
+  add(sunday, 'deadlift', 45);
+  assert.match(insights().coach.highlights[0], /from last week/);
+  assert.match(onWednesday().highlights[0], /week before/);
+  kv.set('training_profile', { equipment: 'bodyweight' });
+  const current = insights().coach, prior = onWednesday();
+  assert.equal(prior.end, current.end);
+  assert.equal(prior.sessions, 1);
+  assert.match(current.next, /next week/);
+  assert.match(prior.next, /this week/);
 });

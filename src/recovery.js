@@ -2,7 +2,7 @@
 // Prefer Oura's night date over HA's update time (e.g. after a restart).
 import { day, hrvMs, toHours } from './oura.js';
 
-export function recovery(body, now = new Date(), load = null) {
+export function recovery(body, now = new Date(), load = null, preferredMinutes = 45) {
   const excluded = [];
   function read(field, max = 100, asHours = false) {
     const m = body?.[field];
@@ -58,7 +58,7 @@ export function recovery(body, now = new Date(), load = null) {
   // A stronger night can restore the time budget, never erase a low readiness flag.
   const rebound = readiness >= 60 && readiness < 70 && readinessChange >= 5 && oura >= 70 &&
     hours >= 7 && hoursChange !== null && hoursChange >= 0 && reasons.length === 1;
-  const suggestedMinutes = reasons.length && !rebound ? 20 : 45;
+  const suggestedMinutes = reasons.length && !rebound ? 20 : preferredMinutes;
   const any = !!source;
   const level = reasons.length ? 'tired' : any ? 'steady' : 'unknown';
   return { level, source, baseline, suggestedMinutes, rebound, readiness, oura, withings, hours, bedHours, wakeups, mismatch, excluded,

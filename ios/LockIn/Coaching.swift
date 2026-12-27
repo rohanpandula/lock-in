@@ -1,36 +1,40 @@
 import SwiftUI
 import FoundationModels
 
-// The model summarizes facts already computed on Unraid. It never selects
-// load, resistance, exercises, or effort. No fallback to a remote model.
+// Keep the summary tied to the current log. The model ranks facts locally,
+// never writes the displayed text, and has no effect on the prescription.
 private struct LocalRecap: View {
-    let facts: String
-    @State private var prose: String?
-    @State private var failed = false
+    let choices: RecapChoices
+    @State private var response: (choices: RecapChoices, text: String?)?
 
     var body: some View {
         Group {
-            if #available(iOS 26, *), SystemLanguageModel.default.availability == .available {
+            if #available(iOS 26, *), !choices.options.isEmpty,
+               SystemLanguageModel.default.availability == .available {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("On-device summary", systemImage: "sparkles").kicker()
-                    if let prose { Text(prose).font(.subheadline).fixedSize(horizontal: false, vertical: true) }
-                    else if failed { Text("Summary unavailable. See the recorded figures here.").font(.footnote).foregroundStyle(Color.muted) }
-                    else { ProgressView("Summarizing…").font(.footnote) }
+                    if let response, response.choices == choices {
+                        if let text = response.text {
+                            Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("Summary unavailable. See the recorded figures here.").font(.footnote).foregroundStyle(Color.muted)
+                        }
+                    } else { ProgressView("Summarizing…").font(.footnote) }
                 }
-                .task(id: facts) {
-                    prose = nil
-                    failed = false
+                .task(id: choices) {
+                    if choices.options.count == 1 {
+                        response = (choices, choices.summary(for: "A"))
+                        return
+                    }
                     do {
                         let model = LanguageModelSession(model: SystemLanguageModel.default, instructions: """
-                        Summarize only the supplied workout log in two short English sentences, in second person.
-                        Explain the training pattern and the stated reason for the plan. Omit numbers.
-                        No new advice, diagnoses, inferred causes or predictions. No headings or markdown.
+                        Pick the single most informative supporting fact for the workout summary.
+                        Return just its capital letter. Do not write a sentence, punctuation or an explanation.
                         """)
-                        let result = try await model.respond(to: facts).content.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let result = try await model.respond(to: choices.prompt)
                         guard !Task.isCancelled else { return }
-                        if result.isEmpty || result.count > 480 || result.contains(where: \.isNumber) { failed = true }
-                        else { prose = result }
-                    } catch { if !Task.isCancelled { failed = true } }
+                        response = (choices, choices.summary(for: result.content))
+                    } catch { if !Task.isCancelled { response = (choices, nil) } }
                 }
             }
         }
@@ -95,41 +99,52 @@ struct LoadReview: View {
 
 struct WeeklyCoach: View {
     let week: Dashboard.Coach
+    private let standalone: Bool
     @State private var expanded: Bool
 
-    init(week: Dashboard.Coach, expand: Bool = false) {
+    init(week: Dashboard.Coach, standalone: Bool = false) {
         self.week = week
-        _expanded = State(initialValue: week.sunday || expand)
+        self.standalone = standalone
+        _expanded = State(initialValue: week.sunday)
+    }
+
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !standalone {
+                Label("Weekly review", systemImage: "calendar.badge.checkmark").font(.headline)
+            }
+            Text("\(week.start) – \(week.end)").font(.caption.monospacedDigit()).foregroundStyle(Color.muted)
+            Text("\(week.sessions) \(week.sessions == 1 ? "session" : "sessions")  ·  \(week.durationSummary)  ·  \(Int(week.volumeLb).formatted()) lb")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Color.lime)
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Button {
-                withAnimation(.snappy) { expanded.toggle() }
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label("Weekly review", systemImage: "calendar.badge.checkmark").font(.headline)
-                        Text("\(week.start) – \(week.end)").font(.caption.monospacedDigit()).foregroundStyle(Color.muted)
-                        Text("\(week.sessions) \(week.sessions == 1 ? "session" : "sessions")  ·  \(week.minutes) min  ·  \(Int(week.volumeLb).formatted()) lb")
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(Color.lime)
-                    }
-                    Spacer()
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down").foregroundStyle(Color.lime)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            if expanded {
+            if standalone {
+                summary
+            } else {
+                Button {
+                    withAnimation(.snappy) { expanded.toggle() }
+                } label: {
+                    HStack {
+                        summary
+                        Spacer()
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down").foregroundStyle(Color.lime)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            }
+            if standalone || expanded {
                 Divider()
                 if week.sessions > 0 {
-                    LocalRecap(facts: (["Week of \(week.start). \(week.lifts) lifts and \(week.aero) Aero sessions."] +
-                        week.highlights + ["Next plan. " + week.next]).joined(separator: "\n"))
+                    LocalRecap(choices: RecapChoices(week: week))
                 }
                 ForEach(week.highlights, id: \.self) { fact in
                     Text(fact).font(.subheadline).fixedSize(horizontal: false, vertical: true)
                 }
                 ZoneChart(values: week.zoneMinutes, days: week.daysWithZones)
                 Divider()
-                Text("Next week").kicker()
+                Text(week.sunday ? "Next week" : "This week").kicker()
                 Text(week.next).font(.subheadline.weight(.semibold))
             }
         }.trainingCard()
@@ -152,8 +167,6 @@ struct PlanReason: View {
     let suggestedMinutes: Int
     @State private var showing = false
 
-    private var reason: String { workout.effortReason(recovery) }
-
     var body: some View {
         DisclosureGroup(isExpanded: $showing) {
             VStack(alignment: .leading, spacing: 12) {
@@ -165,8 +178,7 @@ struct PlanReason: View {
                     Divider()
                     Text("Exercise choices").kicker()
                     Text(workout.why).font(.subheadline)
-                    LocalRecap(facts: [recovery.reason, workout.effortLabel ?? workout.kind,
-                                       reason, workout.why, workout.effortHow ?? ""].joined(separator: "\n"))
+                    LocalRecap(choices: RecapChoices(workout: workout, recovery: recovery))
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
         } label: {
@@ -184,18 +196,18 @@ struct PlanReason: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Recovery").kicker()
             Text("Suggested duration  \(suggestedMinutes) min").font(.subheadline.bold())
-            if !reason.localizedCaseInsensitiveContains(recovery.reason) {
+            if !workout.effortReason(recovery).localizedCaseInsensitiveContains(recovery.reason) {
                 Text(recovery.reason).font(.subheadline).foregroundStyle(Color.muted)
             }
             if recovery.source == "oura" {
-                metric("Oura readiness", recovery.readiness, "/100", recovery.baseline?.readiness)
-                metric("Oura sleep score", recovery.oura, "/100", recovery.baseline?.sleep)
-                metric("Oura sleep duration", recovery.hours, " h", recovery.baseline?.ourahours)
+                metric("Oura readiness", recovery.readiness, .number("/100"), recovery.baseline?.readiness)
+                metric("Oura sleep score", recovery.oura, .number("/100"), recovery.baseline?.sleep)
+                metric("Oura sleep duration", recovery.hours, .sleep, recovery.baseline?.ourahours)
             } else if recovery.source == "withings" {
-                metric("Withings sleep score", recovery.withings, "/100")
-                metric("Withings sleep duration", recovery.bedHours, " h")
+                metric("Withings sleep score", recovery.withings, .number("/100"))
+                metric("Withings sleep duration", recovery.bedHours, .sleep)
             }
-            metric("Oura HRV", recovery.hrv, " ms", recovery.baseline?.hrv)
+            metric("Oura HRV", recovery.hrv, .number(" ms"), recovery.baseline?.hrv)
             if recovery.hrvDip == true && recovery.highLoad != true {
                 Text("The two-night HRV dip alone didn’t change the plan.").font(.footnote).foregroundStyle(Color.muted)
             }
@@ -203,10 +215,10 @@ struct PlanReason: View {
                 Divider()
                 Text("Training load · 7 days").kicker()
                 if load.volumeLb > 0 {
-                    metric("Volume lifted", load.volumeLb, " lb")
+                    metric("Volume lifted", load.volumeLb, .number(" lb"))
                 }
                 if load.daysWithZones > 0 && load.zoneMinutes.count == 5 {
-                    metric("Zones 4–5", Double(load.zoneMinutes[3] + load.zoneMinutes[4]), " min")
+                    metric("Zones 4–5", Double(load.zoneMinutes[3] + load.zoneMinutes[4]), .number(" min"))
                 }
                 if recovery.highLoad != true && !load.reasons.isEmpty {
                     ForEach(load.reasons, id: \.self) { Text($0).font(.subheadline) }
@@ -220,18 +232,18 @@ struct PlanReason: View {
         }
     }
 
-    @ViewBuilder private func metric(_ title: String, _ value: Double?, _ unit: String,
+    @ViewBuilder private func metric(_ title: String, _ value: Double?, _ format: RecoveryFormat,
                                      _ baseline: Dashboard.Recovery.Baseline.Metric? = nil) -> some View {
         if let value {
             VStack(alignment: .leading, spacing: 4) {
                 TrainingLine {
                     Text(title).font(.subheadline)
                 } trailing: {
-                    Text(value.formatted(.number.precision(.fractionLength(0...1))) + unit)
+                    Text(format.text(value))
                         .font(.subheadline.monospacedDigit().bold()).foregroundStyle(Color.lime)
                 }
                 if let baseline, baseline.usable == true, let median = baseline.median, let nights = baseline.n {
-                    Text("Median \(median.formatted(.number.precision(.fractionLength(0...1))))\(unit) over \(nights) prior nights")
+                    Text("Median \(format.text(median)) over \(nights) prior nights")
                         .font(.caption).foregroundStyle(Color.muted)
                 }
             }

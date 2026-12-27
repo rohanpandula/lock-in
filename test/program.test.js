@@ -161,6 +161,11 @@ test('progressive overload: steps sized to the lift, hold on a miss, back off on
   assert.equal(progress({ ...it, sets: 4 }, [sess(0, 200, 10, 10, 10)], day(7)).move, 'up'); // three clean sets is enough, even on a 4-set day
   const miss = progress(it, [sess(7, 205, 6, 5, 4), sess(0, 200, 10, 10, 10)], day(14));
   assert.deepEqual([miss.weight, miss.move], [205, 'hold']);
+  assert.match(miss.note, /working sets/);
+  const differentLoads = progress(it, [sess(14, 205, 5, 5, 4), sess(7, 190, 6, 5, 4)], day(21));
+  assert.equal(differentLoads.move, 'down');
+  assert.match(differentLoads.note, /two working sessions/);
+  assert.doesNotMatch(differentLoads.note, /at 205/);
   const twice = progress(it, [sess(14, 205, 5, 5, 4), sess(7, 205, 6, 5, 4)], day(21));
   assert.deepEqual([twice.weight, twice.move], [185, 'down']);
   assert.equal(progress(it, [sess(21, 185, 5, 5, 5), sess(14, 205, 5, 5, 4)], day(28)).move, 'hold'); // fresh first miss after the back-off
@@ -245,4 +250,96 @@ test('Tonal set list carries warm-ups, modes, supersets and extra sets', () => {
   const block = sets.filter((s) => pair.items.some((i) => map[i.key].id === s.movementId) && !s.warmUp);
   assert.equal(new Set(block.map((s) => s.blockNumber)).size, 1);
   assert.deepEqual(block.map((s) => s.setGroup), [1, 2, 1, 2]);
+});
+
+test('swaps keep explicit choices, respect rest, and never require a bench change inside a pair', () => {
+  const input = { minutes: 45, today: '2026-12-27', last: {
+    bench: '2026-12-24', csrow: '2026-12-06', splitsquat: '2026-12-24', deadlift: '2026-12-16', rdl: '2026-12-18',
+  } };
+  const layout = options => allItems(prescribeLift({ ...input, ...options })).map(i => i.key + '-' + i.sets).sort();
+  const original = layout({});
+  assert.ok(original.includes('glutebridge-3') && original.includes('row-3'));
+  const neighbors = layout({ benched: ['row'], swaps: [['row','csrow']] });
+  assert.deepEqual(neighbors, original.map(k => k === 'row-3' ? 'csrow-3' : k).sort());
+  const short = options => prescribeLift({ minutes: 20, today: day(0), prefs: DEFAULT_PREFS, ...options });
+  const bridge = short({ swaps: [['deadlift', 'glutebridge']] });
+  const both = short({ swaps: [['deadlift', 'glutebridge'], ['bench', 'incline']] });
+  assert.ok(mains(bridge).includes('glutebridge'));
+  assert.deepEqual(mains(both).sort(), ['glutebridge', 'incline']);
+  const pain = short({ swaps: [['deadlift', 'rdl']], benched: ['deadlift'] });
+  assert.ok(mains(pain).includes('rdl'));
+  assert.ok(!allItems(pain).some(i => i.key === 'deadlift' || i.alts.some(a => a.key === 'deadlift')));
+  for (const session of [bridge, both, pain, short({ benched: ['bench', 'deadlift', 'rdl'] })]) {
+    for (const block of session.blocks) {
+      assert.equal(block.items.length, block.superset ? 2 : 1);
+      assert.ok(new Set(block.items.map(i => i.bench).filter(Boolean)).size <= 1);
+    }
+    assert.ok(session.est <= 20);
+  }
+});
+
+test('when every main lift is resting the remaining exercises still form a usable session', () => {
+  for (const minutes of MINUTES) for (const keep of [0, 1]) {
+    const benched = Object.values(PATTERNS).slice(keep).flatMap(p => p.moves);
+    const s = prescribeLift({ minutes, benched, today: day(1) });
+    assert.ok(s.title.trim() && !s.why.includes('for  yet'));
+    assert.ok(s.est > 0 && s.est <= minutes);
+    assert.equal(mains(s).length, keep);
+    assert.ok(allItems(s).every(i => !benched.includes(i.key)));
+    for (const b of s.blocks) assert.equal(b.items.length, b.superset ? 2 : 1);
+  }
+});
+
+test('easy day drops one set from every lift, including the short core finish', () => {
+  for (const minutes of MINUTES) {
+    const plan = effort => allItems(prescribeLift({ minutes, today: day(0), effort }));
+    const expected = plan('normal').map(i => [i.id, Math.max(1, i.sets - 1)]);
+    assert.deepEqual(plan('easy').map(i => [i.id, i.sets]), expected);
+  }
+});
+
+test('reaching the rep ceiling with lighter back-off sets does not raise the top load', () => {
+  const next = (...weights) => progress({ reps: [8, 12], sets: 3, step: 'upper' },
+    [{ date: day(0), sets: weights.map(weight => ({ weight, reps: 12 })) }], day(1));
+  assert.equal(next(100, 75, 75).weight, 100);
+  assert.equal(next(75, 100, 100).move, 'hold');
+  assert.equal(next(100, 100, 100).move, 'up');
+});
+
+test('a slower requested replacement still fits a forty-five minute plan', () => {
+  const input = { minutes: 45, today: '2026-12-27',
+    last: { backsquat: '2026-12-06', frontsquat: '2026-12-10', kickback: '2026-12-18' },
+    prefs: { frontraise: 'avoid', latraise: 'avoid' } };
+  const before = prescribeLift(input);
+  assert.ok(mains(before).includes('gobletsquat'));
+  const after = prescribeLift({ ...input, swaps: [['gobletsquat', 'splitsquat']] });
+  assert.ok(mains(after).includes('splitsquat'));
+  assert.ok(after.est <= input.minutes);
+  assert.ok(allItems(after).every(i => i.sets > 0));
+  assert.deepEqual(allItems(after).filter(i => i.main).map(i => i.sets), [3, 3, 3, 3]);
+  assert.deepEqual(allItems(after).filter(i => i.id.endsWith('-acc')).map(i => i.rest), [30, 30]);
+});
+
+test('rounding a back-off never adds weight or promises a drop at the same load', () => {
+  const lift = { reps: [6, 10], sets: 3, step: 'lower' };
+  for (const weight of [0, 0.5, 1, 4, 5, 10, 200]) {
+    const last = { date: day(0), sets: [{ weight, reps: 4 }] };
+    for (const result of [progress(lift, [last, last], day(2)), progress(lift, [last], day(30))]) {
+      assert.ok(result.weight >= 0 && result.weight <= weight);
+      assert.equal(result.move, result.weight < weight ? 'down' : 'hold');
+      if (result.move === 'hold') assert.doesNotMatch(result.note, /lighter|drop.*%/i);
+    }
+  }
+});
+
+test('a completed lift never earns a weight beyond the log limit', () => {
+  for (const step of ['lower', 'upper', 'small']) {
+    for (const weight of [998.5, 999, 999.5, 1000]) {
+      const last = { date: day(0), sets: Array.from({ length: 3 }, () => ({ weight, reps: 10 })) };
+      const result = progress({ reps: [6, 10], sets: 3, step }, [last], day(2));
+      assert.equal(result.weight, 1000);
+      assert.equal(result.move, weight === 1000 ? 'hold' : 'up');
+      if (weight === 1000) assert.match(result.note, /maximum/);
+    }
+  }
 });

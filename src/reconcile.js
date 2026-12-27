@@ -34,3 +34,19 @@ export function matchManual(incoming, candidates) {
   const [manual] = matches;
   return manual.sets.every(t => t.reps === null && t.weight === null) ? manual : null;
 }
+
+// Decide for the whole day before replacing any row. A manual workout must
+// have exactly one trainer match, including activities imported on earlier syncs.
+export function matchManualImports(incoming, existing) {
+  const candidates = existing.filter(s => s.source === 'manual');
+  if (!candidates.length) return new Map();
+  const matches = new Map();
+  for (const workout of [...incoming, ...existing.filter(s => s.source === 'tonal')]) {
+    const manual = matchManual(workout, candidates);
+    if (!manual) continue;
+    // Once ambiguous, a third match cannot make the choice unique again.
+    if (workout.source === 'tonal' || matches.has(manual.id)) matches.set(manual.id, null);
+    else matches.set(manual.id, [workout, manual]);
+  }
+  return new Map([...matches.values()].filter(Boolean));
+}

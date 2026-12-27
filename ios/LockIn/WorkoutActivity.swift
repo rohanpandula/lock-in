@@ -3,35 +3,6 @@ import Foundation
 import ActivityKit
 #endif
 
-// Use absolute deadlines so that closing the phone, locking it or suspending the
-// app doesn't pause the clock. One exercise can have a running timer at a time.
-struct WorkoutTiming: Equatable {
-    var restEnd: Date?
-    var intervalEnd: Date?
-    var pausedSeconds: TimeInterval?
-    var itemID: String?
-
-    mutating func rest(_ seconds: Int, for item: Exercise, now: Date = .now) {
-        self = WorkoutTiming(restEnd: now.addingTimeInterval(TimeInterval(seconds)), itemID: item.id)
-    }
-
-    func remaining(for item: Exercise, now: Date) -> TimeInterval {
-        let duration = TimeInterval((item.rounds ?? 1) * ((item.work ?? 0) + item.rest))
-        guard itemID == item.id else { return duration }
-        return min(duration, max(0, pausedSeconds ?? intervalEnd?.timeIntervalSince(now) ?? duration))
-    }
-
-    mutating func toggle(_ item: Exercise, now: Date = .now) {
-        let left = remaining(for: item, now: now)
-        guard left > 0 else { return }
-        if intervalEnd != nil && itemID == item.id {
-            self = WorkoutTiming(pausedSeconds: left, itemID: item.id)
-        } else {
-            self = WorkoutTiming(intervalEnd: now.addingTimeInterval(left), itemID: item.id)
-        }
-    }
-}
-
 @MainActor final class WorkoutActivity {
     typealias Snapshot = WorkoutAttributes.ContentState
     private(set) var lastError: String?
@@ -115,7 +86,11 @@ struct WorkoutTiming: Equatable {
     // The Swift CLI tests exercise the store on macOS, without ActivityKit.
     func start(key: String, started: Date, state: Snapshot) {}
     func update(_ state: Snapshot) {}
-    func restore(key: String) -> (WorkoutAttributes, Snapshot)? { nil }
+    var interrupted: (WorkoutAttributes, Snapshot)?
+    func restore(key: String) -> (WorkoutAttributes, Snapshot)? {
+        guard let interrupted, interrupted.0.session == key, interrupted.0.canResume(interrupted.1) else { return nil }
+        return interrupted
+    }
     func end() {}
     func endAll() {}
     #endif
@@ -136,13 +111,24 @@ extension TrainingStore {
         let exercise = timed ?? (items.indices.contains(activeMovement) ? items[activeMovement] : first)
         let block = workout.blocks.firstIndex { $0.items.contains { $0.id == exercise.id } } ?? activeBlock
         let movement = workout.blocks[block].items.firstIndex { $0.id == exercise.id } ?? 0
-        return .init(exercise: exercise.name, completed: live.checked, total: workout.count,
+        let paused = timing.restEnd == nil ? timing.pause(for: exercise.id) : nil
+        var other: [Int: TimeInterval] = [:]
+        if let saved = timing.suspended {
+            for (index, item) in workout.exercises.enumerated() where item.aero == true {
+                if item.id != exercise.id || paused == nil { other[index] = saved[item.id] }
+            }
+        }
+        return .init(exercise: exercise.name, completed: live.checked, total: live.setCount(in: workout),
                      restEnd: timing.restEnd, intervalEnd: timing.intervalEnd,
-                     intervalPaused: timing.pausedSeconds != nil, block: block,
-                     movement: movement, pausedSeconds: timing.pausedSeconds,
-                     token: actionToken(for: exercise, in: live), isInterval: exercise.aero == true,
+                     intervalPaused: (paused ?? 0) > 0, block: block,
+                     movement: movement, pausedSeconds: paused,
+                     // The command handler refuses edits and conflicts. Keep the
+                     // clock visible while telling both surfaces to withhold taps.
+                     token: editing || conflict ? "" : actionToken(for: exercise, in: live),
+                     isInterval: exercise.aero == true,
                      canComplete: live.rows(for: exercise).contains(where: { !$0.done }),
-                     hasNext: nextMovement(after: exercise) != nil)
+                     hasNext: nextMovement(after: exercise) != nil,
+                     suspendedIntervals: other.isEmpty ? nil : other)
     }
 
     func focusBlock(_ index: Int) {
@@ -153,8 +139,14 @@ extension TrainingStore {
             let pending = live.flatMap { block.pending(in: $0) }
             activeMovement = block.items.firstIndex { $0.id == pending?.id } ?? 0
         }
-        if let end = timing.restEnd ?? timing.intervalEnd, end <= Date() {
-            timing = .init()
+        let now = Date()
+        if let end = timing.restEnd, end <= now {
+            timing.stopClock()
+        } else if let owner = timing.itemID, !workout.blocks[index].items.contains(where: { $0.id == owner }),
+                  timing.pausedSeconds != nil || (timing.intervalEnd.map { $0 <= now } ?? false) {
+            // A running block keeps the timer. Paused and elapsed blocks keep
+            // their own remainder while controls follow the selection.
+            timing.suspend(now: now)
         }
     }
 
@@ -200,10 +192,35 @@ extension TrainingStore {
         displayingActivity = true
         activeBlock = state.block
         activeMovement = state.movement
-        let item = workout.blocks[state.block].items[state.movement]
+        let block = workout.blocks[state.block]
+        let item = block.items[state.movement]
+        var saved: [String: TimeInterval] = [:]
+        if let intervals = state.suspendedIntervals, let live {
+            for (index, move) in workout.exercises.enumerated() where move.aero == true {
+                if let seconds = intervals[index], seconds >= 0,
+                   live.rows(for: move).contains(where: { !$0.done }) {
+                    saved[move.id] = seconds
+                }
+            }
+        }
+        let suspended = saved.isEmpty ? nil : saved
+        if let live {
+            // The app may have been closed while another screen checked a set.
+            // Preserve an unfinished interval even if a different block changed.
+            let open = live.rows(for: item).contains { !$0.done }
+            let changed = state.completed != live.checked
+            if (!open && state.canComplete) || (changed && !(open && item.aero == true)) {
+                timing = WorkoutTiming(suspended: suspended)
+                if let pending = block.pending(in: live) ?? workout.nextMovement(after: item, in: live) {
+                    focusMovement(pending)
+                }
+                return
+            }
+        }
         let timed = state.restEnd != nil || state.intervalEnd != nil || state.pausedSeconds != nil
         timing = WorkoutTiming(restEnd: state.restEnd, intervalEnd: state.intervalEnd,
-                               pausedSeconds: state.pausedSeconds, itemID: timed ? item.id : nil)
+                               pausedSeconds: state.pausedSeconds, itemID: timed ? item.id : nil,
+                               suspended: suspended)
     }
 
     func stopActivity() {

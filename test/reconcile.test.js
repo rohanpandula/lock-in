@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { matchManual } from '../src/reconcile.js';
+import { matchManual, matchManualImports } from '../src/reconcile.js';
 import { allItems, prescribeAero, prescribeLift } from '../src/program.js';
 
 const date = '2026-12-14';
@@ -78,4 +78,18 @@ test('easy Aero only replaces a matching easy placeholder', () => {
   const { manual, incoming } = fixture(prescribeAero({minutes: 20, effort:'easy'}));
   assert.equal(matchManual(incoming, [manual]), null);
   assert.equal(matchManual({...incoming,title:'Lock In Aero Easy 1214 20'}, [manual]), manual);
+});
+
+test('one manual note cannot be assigned to two matching trainer activities', () => {
+  const { incoming, manual } = fixture();
+  const second = { ...incoming, tonal_id:'act-2' };
+  const partial = { ...second, sets:second.sets.slice(0, 1) };
+  const saved = { ...incoming, id:2, source:'tonal' };
+  for (const order of [[incoming, second], [second, incoming]]) {
+    assert.equal(matchManualImports(order, [manual]).size, 0);
+  }
+  assert.equal(matchManualImports([second], [manual, saved]).size, 0);
+  const unique = matchManualImports([partial, incoming], [manual]);
+  assert.equal(unique.size, 1);
+  assert.equal(unique.get(incoming), manual);
 });

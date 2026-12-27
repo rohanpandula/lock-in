@@ -98,7 +98,7 @@ private enum WorkoutButton {
         case .stale: return []
         case .complete, .elapsed:
             guard state.canComplete else { return state.hasNext ? [.next] : [] }
-            if state.isInterval { return state.intervalEnd == nil ? [.start] : [.finishInterval] }
+            if state.isInterval { return state.intervalEnd == nil && state.pausedSeconds != 0 ? [.start] : [.finishInterval] }
             return [.complete]
         }
     }
@@ -124,7 +124,7 @@ private struct ActivityBanner: View {
             // Wider presentations have room to keep actions beside the timer.
             HStack(spacing: 20) {
                 details
-                if workout.primary != nil {
+                if workout.primary != nil || workout.token.isEmpty {
                     LiveControls(workout: workout).frame(width: workout.secondary == nil ? 172 : 216)
                 }
             }
@@ -155,7 +155,11 @@ private struct ActivityBanner: View {
 private struct LiveControls: View {
     let workout: LiveWorkout
     var body: some View {
-        if let action = workout.primary {
+        if workout.token.isEmpty {
+            Label("Review in Lock In", systemImage: "pencil.circle")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(lime)
+        } else if let action = workout.primary {
             HStack(spacing: 8) {
                 if let secondary = workout.secondary { control(secondary, primary: false) }
                 control(action, primary: true)
@@ -189,7 +193,9 @@ private enum WorkoutTime {
     case stale
 
     init(state: WorkoutAttributes.ContentState, started: Date, stale: Bool, now: Date = .now) {
-        if state.intervalPaused {
+        if state.isInterval && state.pausedSeconds == 0 {
+            self = .complete(interval: true)
+        } else if state.intervalPaused {
             self = .paused
         } else if let end = state.intervalEnd ?? state.restEnd {
             let interval = state.intervalEnd != nil

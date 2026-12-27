@@ -91,6 +91,14 @@ export function normalizeCatalog(raw, extra = []) {
   return [...rows.values()];
 }
 
+// Date.parse accepts impossible dates such as February 29 in a non-leap
+// year. Check the calendar part before applying the trainer's UTC offset.
+function validWorkoutTime(value) {
+  const day = typeof value === 'string' && /^(\d{4}-\d{2}-\d{2})(?:[Tt ]|$)/.exec(value)?.[1];
+  return !!day && Number.isFinite(Date.parse(value)) && Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0, 10) === day;
+}
+
 export function makeTonal({ kv, env, retry = true }) {
   const AUTH = env.TONAL_AUTH_BASE || 'https://tonal.auth0.com';
   const API = env.TONAL_API_BASE || 'https://api.tonal.com';
@@ -221,15 +229,18 @@ export function makeTonal({ kv, env, retry = true }) {
     const base = `/v6/users/${encodeURIComponent(uid)}`;
     const pending = new Map();
     let summariesAvailable = false;
-    const ownWorkout = row => row?.completed === true && !row.deletedAt && row.activityType !== 'External'
-      && String(row.userId) === String(uid);
+    // Older feeds omit completion and ownership fields. Honor explicit
+    // exclusions on either response and leave unfinished IDs eligible for retry.
+    const excluded = row => row?.completed === false || row?.deletedAt || row?.activityType === 'External' ||
+      (row?.userId != null && String(row.userId) !== String(uid));
+    const ownWorkout = row => row?.completed === true && !excluded(row) && String(row.userId) === String(uid);
     try {
       for await (const rows of historyPages(`${base}/activity-summaries`, 250)) {
         summariesAvailable = true;
         for (const row of rows) {
           if (!ownWorkout(row) || row.id == null || known.has(String(row.id))) continue;
           pending.set(String(row.id), {
-            activityId: row.id, activityTime: row.timestamp || row.UTCTimestamp,
+            activityId: row.id, activityTime: validWorkoutTime(row.timestamp) ? row.timestamp : row.UTCTimestamp,
             workoutPreview: { workoutTitle: row.name, targetArea: row.targetArea,
               totalDuration: row.duration, totalVolume: row.totalVolume },
           });
@@ -239,7 +250,7 @@ export function makeTonal({ kv, env, retry = true }) {
       if (summariesAvailable || ![404, 405].includes(err.httpStatus)) throw err;
       const feed = await api(`${base}/activities?limit=${limit}`);
       for (const a of feed) {
-        if (a.workoutPreview && a.activityId != null && !known.has(String(a.activityId)))
+        if (a?.workoutPreview && !excluded(a) && a.activityId != null && !known.has(String(a.activityId)))
           pending.set(String(a.activityId), a);
       }
     }
@@ -250,16 +261,21 @@ export function makeTonal({ kv, env, retry = true }) {
     function collect(id, detail) {
       const activity = pending.get(id);
       if (!activity) return;
-      if ((summariesAvailable && (!ownWorkout(detail) || String(detail.id) !== id)) ||
-          !Array.isArray(detail?.workoutSetActivity)) {
+      const suppliedId = detail?.id ?? detail?.activityId;
+      if ((!summariesAvailable && suppliedId != null && String(suppliedId) !== id) ||
+          (summariesAvailable && (!ownWorkout(detail) || String(detail.id) !== id))) {
         throw new Error('Tonal returned incomplete workout details. Try syncing again later.');
       }
-      activity.activityTime ||= detail.beginTime;
-      if (summariesAvailable && !Number.isFinite(Date.parse(activity.activityTime)))
-        throw new Error('Tonal returned an invalid workout date.');
-      out.push({ activity, detail });
+      if (!excluded(detail)) {
+        if (!Array.isArray(detail?.workoutSetActivity))
+          throw new Error('Tonal returned incomplete workout details. Try syncing again later.');
+        const start = [detail.beginTime, activity.workoutPreview.beginTime].find(validWorkoutTime);
+        if (!validWorkoutTime(activity.activityTime)) activity.activityTime = start;
+        if (!activity.activityTime) throw new Error('Tonal returned an invalid workout date.');
+        out.push({ activity, detail, startedAt: Date.parse(start || activity.activityTime) });
+      }
       pending.delete(id);
-      report(out.length,total);
+      report(total - pending.size,total);
     }
     // Read the full history in batches for first sync. Later checks normally need
     // just the summary page and a single detail request after a new workout.

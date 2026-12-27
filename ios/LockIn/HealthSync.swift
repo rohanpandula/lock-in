@@ -74,7 +74,7 @@ import HealthKit
             guard id == generation, enabled, store.paired, !Task.isCancelled else { return }
             lastChecked = Date()
             guard !days.isEmpty else {
-                message = "No five-zone workouts visible in the last 28 days. Check Health permissions and your workout source."
+                message = "No five-zone workouts visible in the last 28 days. Nothing was sent. Automatic checks are on. Check Workouts and Heart Rate access in Health."
                 return
             }
             let _: Ack = try await store.api.post("/api/health/summary", ["days": days])
@@ -113,15 +113,18 @@ struct IntegrationSettings: View {
                             else { health.disconnect() }
                         })).disabled(store.dashboard == nil)
                         if health.enabled {
-                            Button("Sync zones now") { Task { await health.sync(store: store) } }
-                                .frame(minHeight: 44)
+                            Button { Task { await health.sync(store: store) } } label: {
+                                Text("Sync zones now").frame(minHeight: 44).contentShape(Rectangle())
+                            }
                         }
-                        Button("Remove shared zone data", role: .destructive) { confirmClear = true }
-                            .font(.footnote).frame(minHeight: 40)
+                        Button(role: .destructive) { confirmClear = true } label: {
+                            Text("Remove shared zone data").font(.footnote).frame(minHeight: 44).contentShape(Rectangle())
+                        }
                     }
                 }.trainingCard()
-                .confirmationDialog("Remove all Apple Health summaries from the server?", isPresented: $confirmClear, titleVisibility: .visible) {
+                .alert("Remove all Apple Health summaries from the server?", isPresented: $confirmClear) {
                     Button("Stop sync and remove", role: .destructive) { Task { await health.clear(store: store) } }
+                    Button("Cancel", role: .cancel) {}
                 } message: {
                     Text("This turns off sharing here. Other paired devices with sharing enabled can upload again. Apple Health won’t change.")
                 }
@@ -156,7 +159,7 @@ struct IntegrationSettings: View {
                     Text("“\(phrase)”").font(.subheadline)
                 }
                 Divider()
-                Text("Siri asks for reps and pounds before confirming. Use Shortcuts to customize the 30-second extension. Open Lock In on your paired Apple Watch for tap controls and live pulse.")
+                Text("For bodyweight moves, Siri asks for reps. It asks for pounds only for weighted lifts. You confirm each set. Change the 30-second rest extension in Shortcuts. Open Lock In on Apple Watch for controls and live heart rate.")
                     .font(.footnote).foregroundStyle(Color.muted)
             }.trainingCard()
         }

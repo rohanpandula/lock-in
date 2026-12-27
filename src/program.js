@@ -61,6 +61,17 @@ export const MOVES = {
   aerolunge: M('Aero Lunge', 0),
 };
 
+// A trainer can report counts and resistance for timed work. Keep the raw
+// numbers available without treating them as working sets.
+export const INTERVAL_KEYS = new Set(Object.keys(MOVES).filter(key => !MOVES[key].reps));
+
+// Circuits share recovery dates with loaded lifts, but keep their own
+// exercise identity for preferences, substitutions and progression.
+export const BODY_AREAS = {
+  bwSquat: 'Quads', bwPush: 'Chest', bwBridge: 'Hamstrings and glutes', bwDog: 'Core',
+  bwRaise: 'Calves', bwAngels: 'Shoulders', bwLunge: 'Quads', bwBug: 'Core', bwStep: 'Hamstrings and glutes',
+};
+
 // Main lift patterns. A pattern can never be dropped: preferences only choose between its variants.
 export const PATTERNS = {
   hams: { short: 'Hams', label: 'Hamstrings and glutes', family: 'legs', moves: ['deadlift', 'glutebridge', 'rdl'] },
@@ -113,15 +124,16 @@ export const EFFORTS = {
 };
 
 // How hard to go today. History first; Oura readiness only tips it when it is available.
-//   recent7 = sessions in the previous 7 days, lastFails = lifts missed last session,
+//   recent7 = sessions in the previous 7 days, lastFails = misses on the most recent lift in that window,
 //   fastLoss = body weight is dropping faster than 1% a week (muscle is at risk: hold, don't push).
-export function decideEffort({ minutes, readiness = null, fatigue = null, recent7 = 0, lastFails = 0, fastLoss = false }) {
+export function decideEffort({ minutes, readiness = null, fatigue = null, rebound = false, recent7 = 0, lastFails = 0, fastLoss = false }) {
   const tired = fatigue || (readiness !== null && readiness < 70 ? `Oura readiness is ${readiness}`
     : recent7 >= 4 ? `${recent7} sessions in the last week`
-    : lastFails >= 2 ? `you missed reps on ${lastFails} lifts last session` : null);
+    : lastFails >= 2 ? `you missed reps on ${lastFails} lifts in your last lifting session` : null);
   const long = tierFor(minutes) === 3;
   const cap = (s) => `${s[0].toUpperCase()}${s.slice(1)}`;
-  if (tired) return long ? { effort: 'normal', why: `${cap(tired)}, so no all-out sets today even with the extra time.` } : { effort: 'easy', why: `${cap(tired)}. Keep the weight on the bar, cut the volume.` };
+  // A rebound restores time, while the lower effort stays in place.
+  if (tired) return long && !rebound ? { effort: 'normal', why: `${cap(tired)}, so no all-out sets today even with the extra time.` } : { effort: 'easy', why: `${cap(tired)}. Keep the weight on the bar, cut the volume.` };
   const wantsPush = long || (readiness !== null && readiness >= 85 && tierFor(minutes) === 2);
   if (wantsPush && fastLoss) return { effort: 'normal', why: 'Weight is dropping fast, so no all-out sets until it steadies.' };
   if (long) return { effort: 'push', why: 'Extra volume for the longer session.' };
@@ -174,7 +186,9 @@ const latest = (dates) => dates.filter(Boolean).sort().at(-1) || null;
 // Where every pattern stands today. last = { moveKey: 'YYYY-MM-DD' }, extra = { pattern: 'YYYY-MM-DD' }.
 export function patternStatus(today, last = {}, extra = {}) {
   return ORDER.map((id, rank) => {
-    const date = latest([...PATTERNS[id].moves.map((k) => last[k]), extra[id], id === 'chest' && last.standingpress]);
+    const circuit = Object.keys(BODY_AREAS).filter(key => BODY_AREAS[key] === PATTERNS[id].label);
+    const date = latest([...PATTERNS[id].moves, ...circuit].map(key => last[key])
+      .concat(extra[id], id === 'chest' && last.standingpress));
     const days = date ? Math.max(0, daysBetween(date, today)) : null;
     return { id, rank, ...PATTERNS[id], days, stale: Math.min(days ?? STALE_CAP, STALE_CAP), rested: days === null || days >= 2 };
   }).sort((a, b) => b.rested - a.rested || b.stale - a.stale || a.rank - b.rank);
@@ -202,9 +216,23 @@ export function pickMove(moves, { last = {}, prefs = {}, benched = [], today }) 
 
 // Replay today's swaps in the order they were made: [[from, to], ...]. Swapping A to B and
 // back again lands on A; doing it a third time lands on B.
-function applySwaps(key, swaps) {
-  for (const [from, to] of swaps) if (key === from) key = to;
-  return key;
+// Use the most recent explicit choice in this slot. A pain swap may already
+// have taken the original exercise out of the candidate pool.
+function swappedMove(key, swaps, benched) {
+  const group = groupOf(key);
+  const choice = swaps.findLast(([from, to]) => group && groupOf(from) === group && groupOf(to) === group);
+  if (!choice || benched.includes(choice[1])) return { key, from: null };
+  return { key: choice[1], from: MOVES[choice[0]].name };
+}
+
+// Number of successful sets needed before adding weight on an ordinary day.
+// Use the prescription that produced the working sets. Choosing a shorter
+// or easier session today must not lower the threshold for yesterday's lift.
+export function progressionSets(key, minutes, kind = 'LIFT') {
+  if (key === 'pallof') return 2;
+  if (ACCESSORIES.includes(groupOf(key))) return SHAPE[tierFor(minutes)].accSets || 2;
+  if (key === 'revcrunch' && kind === 'LIFT' && minutes === 20) return 2;
+  return 3;
 }
 
 function liftItem(key, n, sets, extra = {}) {
@@ -219,8 +247,16 @@ function blockMinutes(b) {
   return b.items.reduce((s, it) => s + (it.aero ? (it.rounds * (it.work + it.rest)) / 60 : it.sets * (MOVES[it.key].cost + it.rest / 60)), 0);
 }
 
+function estimatedMinutes(blocks) {
+  // The final lift goes straight to review. The rest timer only runs when
+  // another set follows. Timed intervals include their own recovery phase.
+  const last = blocks.at(-1)?.items.at(-1);
+  const trailingRest = last && !last.aero ? last.rest / 60 : 0;
+  return WARMUP_MIN + blocks.reduce((s, b) => s + blockMinutes(b), 0) - trailingRest;
+}
+
 function finish(session) {
-  const est = WARMUP_MIN + session.blocks.reduce((s, b) => s + blockMinutes(b), 0);
+  const est = estimatedMinutes(session.blocks);
   return { ...session, est: Math.round(est), benchSetups: markBench(allItems(session)) };
 }
 
@@ -233,7 +269,12 @@ export function prescribeLift({ minutes, today, last = {}, extra = {}, prefs = {
   }
   const tier = tierFor(minutes);
   const shape = SHAPE[tier];
-  const ctx = { last, prefs, benched, today };
+  const swapped = key => swappedMove(key, swaps, benched);
+  // Rank the same base plan the user saw. Today's injured source is safe to
+  // use for ranking only when a valid replacement will fill that slot.
+  const rankingExclusions = benched.filter(key => (noBench && MOVES[key]?.bench) ||
+    !swaps.some(([from]) => from === key && swapped(key).key !== key));
+  const ctx = { last, prefs, benched: rankingExclusions, today };
   // A pattern whose every variant is resting an injury sits out until one is back.
   const status = patternStatus(today, last, extra).map(p => {
     const moves = noBench && p.id === 'chest' ? ['standingpress'] : p.moves;
@@ -256,7 +297,7 @@ export function prescribeLift({ minutes, today, last = {}, extra = {}, prefs = {
 
   // Keep it to two bench settings (one when the two lifts are supersetted, so the bench never
   // moves mid-superset). The odd one out is traded for a variant that fits, never an avoided or injured one.
-  const usable = (k) => !benched.includes(k) && prefs[k] !== 'avoid';
+  const usable = (k) => !rankingExclusions.includes(k) && prefs[k] !== 'avoid';
   const benchOf = (k) => MOVES[k].bench || null;
   for (let guard = 0; guard < 4; guard++) {
     const used = [...new Set(chosen.map((p) => benchOf(p.move)).filter(Boolean))];
@@ -270,7 +311,6 @@ export function prescribeLift({ minutes, today, last = {}, extra = {}, prefs = {
     }
     if (!changed) break;
   }
-  const swapped = (key) => { const to = applySwaps(key, swaps); return to !== key && groupOf(to) === groupOf(key) && !benched.includes(to) ? { key: to, from: MOVES[key].name } : { key, from: null }; };
   const easy = effort === 'easy';
   const mains = orderMains(chosen.map((p) => {
     const m = swapped(p.move);
@@ -280,7 +320,7 @@ export function prescribeLift({ minutes, today, last = {}, extra = {}, prefs = {
   const fourth = new Set();
   if (shape.extraSets) for (const pick of [chosen.find((p) => p.family === 'legs'), chosen.find((p) => p.family !== 'legs')]) if (pick) fourth.add(pick.label);
   for (const it of mains) {
-    it.sets = 3 + (fourth.has(it.pattern) ? 1 : 0) - (easy ? 1 : 0); // easy day: one set fewer on everything
+    it.sets = 3 + (fourth.has(it.pattern) ? 1 : 0);
     // All-out last sets are for upper-body lifts only. Grinding squats and deadlifts to failure is how form breaks.
     it.amrap = effort === 'push' && !it.lower;
   }
@@ -290,43 +330,68 @@ export function prescribeLift({ minutes, today, last = {}, extra = {}, prefs = {
   const sore = new Set(status.filter((p) => p.days !== null && p.days <= 1 && !chosen.includes(p)).map((p) => p.family));
   // Isolation follows the bench: the preferred variant, unless it needs a different setting from
   // the one the bench is already in and another variant doesn't.
-  let benchNow = mains.filter((i) => i.bench).at(-1)?.bench ?? null;
-  const fits = (k) => !benchOf(k) || benchOf(k) === 'Any' || benchOf(k) === benchNow;
+  // Choose the original accessories before applying any bench changes.
+  // A swap may rearrange blocks but must never replace an adjacent lift.
+  const originalOrder = orderMains(chosen.map(p => ({family:p.family, squat:p.id === 'quads', bench:benchOf(p.move)})));
+  let originalBench = originalOrder.filter(i => i.bench).at(-1)?.bench ?? null;
+  let benchNow = mains.filter(i => i.bench).at(-1)?.bench ?? null;
+  const fits = (k) => !benchOf(k) || benchOf(k) === 'Any' || benchOf(k) === originalBench;
   const fitBench = (g, pick) => {
-    if (fits(pick) || !benchNow) return pick; // with no bench out yet, the first pick decides the setting
+    if (fits(pick) || !originalBench) return pick; // with no bench out yet, the first pick decides the setting
     const ok = g.moves.filter((k) => usable(k) && fits(k));
     return ok.length ? stalest(ok, last) : pick;
   };
   const groupDate = (g) => latest(g.moves.map((k) => last[k])) || '';
   const ranked = ACCESSORIES.map((g) => ({ g, move: pickMove(g.moves, ctx) })).filter((x) => x.move).sort((a, b) => groupDate(a.g).localeCompare(groupDate(b.g)));
   const accs = [...ranked.filter((x) => !sore.has(x.g.family)), ...ranked.filter((x) => sore.has(x.g.family))].slice(0, shape.acc)
-    .map((x) => { const m = swapped(fitBench(x.g, x.move)); const it = liftItem(m.key, 'acc', Math.max(1, shape.accSets - (easy ? 1 : 0)), { family: x.g.family, swappedFrom: m.from, rest: shape.rest[1] }); if (it.bench === 'Any') it.bench = benchNow || 'Flat'; benchNow ||= it.bench; return it; });
-  const abs = liftItem('revcrunch', 'abs', tier === 1 || easy ? 2 : 3);
+    .map(({g, move}) => {
+      const original = fitBench(g, move);
+      originalBench ||= benchOf(original) === 'Any' ? 'Flat' : benchOf(original);
+      const m = swapped(original);
+      const it = liftItem(m.key, 'acc', shape.accSets, { family:g.family, swappedFrom:m.from, rest:shape.rest[1] });
+      if (it.bench === 'Any') it.bench = benchNow || 'Flat';
+      benchNow ||= it.bench;
+      return it;
+    });
+  const abs = liftItem('revcrunch', 'abs', progressionSets('revcrunch', minutes));
 
-  const blocks = tier === 1
-    ? [{ superset: true, items: mains }, { superset: false, items: [abs] }]
-    : [...mains.map((it) => ({ superset: false, items: [it] })), ...pairAccessories(accs, benchNow), { superset: false, items: [abs] }];
-  // Easy days drop the techniques that dig the deepest recovery hole.
-  if (easy) for (const it of [...mains, ...accs]) if (['burnout', 'dropset', 'eccentric'].includes(it.mode)) { it.mode = null; it.modeLabel = null; }
+  const pair = tier === 1 && mains.length === 2 && new Set(mains.map(i => i.bench).filter(Boolean)).size <= 1;
+  const blocks = pair ? [{ superset: true, items: mains }] : mains.map(it => ({ superset: false, items: [it] }));
+  blocks.push(...pairAccessories(accs, benchNow), { superset: false, items: [abs] });
+
+  for (const it of allItems({blocks})) {
+    it.alts = it.alts.filter(a => !benched.includes(a.key));
+    if (easy) {
+      it.sets = Math.max(1, it.sets - 1);
+      if (['burnout', 'dropset', 'eccentric'].includes(it.mode)) { it.mode = null; it.modeLabel = null; }
+    }
+  }
+
+  // A split squat and two unpaired accessories can run just past 45 min.
+  // Keep all working sets and main rests. Shorten isolation rests only on
+  // these plans, where the two accessories cannot share the bench.
+  const compact = estimatedMinutes(blocks) > minutes && accs.length > 0;
+  if (compact) for (const item of accs) item.rest = 30;
 
   const families = new Set(chosen.map((p) => p.family));
   const resting = open.filter((p) => !p.rested && !chosen.includes(p));
-  const why = [chosen.every((p) => p.days === null)
+  const why = [!chosen.length ? 'The main lifts are resting. Start with the exercises still available.' : chosen.every((p) => p.days === null)
     ? `Nothing logged for ${list(chosen.map((p) => p.label.toLowerCase()))} yet, so they go first.`
     : `${list(chosen.map((p) => `${p.label} (${ago(p.days)})`))}: the most overdue right now.`];
   if (resting.length) why.push(`${list(resting.map((p) => p.label))} got hit in the last day, so ${resting.length === 1 ? "it's" : "they're"} resting.`);
   if (out.length) why.push(`${list(out.map((p) => p.label))} ${out.length === 1 ? 'is' : 'are'} sitting out while the injury rests.`);
 
-  if (noBench) for (const it of allItems({blocks})) it.alts = it.alts.filter(a => !MOVES[a.key].bench);
-  return finish({ kind: 'LIFT', effort, title: families.size === 3 ? 'Full Body' : chosen.map((p) => p.short).join(' + '), minutes, tier, why: why.join(' '), blocks });
+  if (compact) why.push('Accessory rests are 30 seconds to fit your time while keeping every set.');
+  const title = families.size === 3 ? 'Full Body' : chosen.map(p => p.short).join(' + ') || (accs.length ? 'Accessories + Core' : 'Core');
+  return finish({ kind: 'LIFT', effort, title, minutes, tier, why: why.join(' '), blocks });
 }
 
 export function prescribeAero({ minutes, effort = 'normal' }) {
   const tier = tierFor(minutes);
   const items = [aeroItem('aeropull', 1, 8, 40, 20), aeroItem('aerochop', 2, 4, 30, 30)];
-  if (tier >= 2) items.push(aeroItem('aerolunge', 3, 6, 30, 30), aeroItem('aerotwist', 4, 6, 30, 30), aeroItem('aeropull', 5, 6, 60, 30, [5, 7]), liftItem('pallof', 'core', 2));
+  if (tier >= 2) items.push(aeroItem('aerolunge', 3, 6, 30, 30), aeroItem('aerotwist', 4, 6, 30, 30), aeroItem('aeropull', 5, 6, 60, 30, [5, 7]), liftItem('pallof', 'core', progressionSets('pallof', minutes, 'AERO')));
   if (tier === 3) items.push(aeroItem('aeromini', 6, 8, 20, 10, [7, 9]), aeroItem('aeropull', 7, 5, 60, 30, [5, 7]));
-  items.push(liftItem('revcrunch', 'abs', 3));
+  items.push(liftItem('revcrunch', 'abs', progressionSets('revcrunch', minutes, 'AERO')));
   const easy = effort === 'easy';
   if (easy) for (const it of items) {
     if (it.aero) it.lvl = it.lvl.map(level => Math.max(1, level - 2));
@@ -351,6 +416,7 @@ export function stepUp(weight, step = 'upper') {
   return weight + 5;
 }
 export const LAYOFF_DAYS = 28;
+export const MAX_LOG_WEIGHT = 1000;
 
 // Progressive overload, one lift at a time. history = that lift's past sessions, newest first,
 // each { date, sets: [{ weight, reps }] }. Double progression: add reps until every set hits
@@ -362,18 +428,30 @@ export function progress({ reps: [lo, hi], sets, step }, history, today) {
   const top = (h) => Math.max(...h.sets.map((s) => s.weight));
   const failed = (h) => h.sets.some((s) => s.reps < lo);
   const w = top(last);
-  const down = (pct) => Math.max(1, Math.round(w * (1 - pct)));
+  const backOff = (fraction, reason) => {
+    const target = Math.min(w, Math.max(1, Math.round(w * (1 - fraction))));
+    if (target === w) return { weight: w, move: 'hold', note: `Keep ${w} lb. ${reason} Ease back in.` };
+    return { weight: target, move: 'down', note: `${target} lb today. ${reason} Ease back in from ${w} lb.` };
+  };
   const gap = daysBetween(last.date, today);
-  if (gap > LAYOFF_DAYS) return { weight: down(0.05), move: 'down', note: `${down(0.05)} lb today. It's been ${gap} days, so ease back in 5% lighter.` };
+  if (gap > LAYOFF_DAYS) return backOff(0.05, `It’s been ${gap} days since your last working sets.`);
   if (failed(last)) {
-    if (prev && failed(prev) && top(prev) <= w) return { weight: down(0.1), move: 'down', note: `${down(0.1)} lb today. Two misses in a row at ${w}, so drop 10% and build back up.` };
-    return { weight: w, move: 'hold', note: `${w} lb again. You came up short of ${lo} last time. One miss is normal, so take another run at it.` };
+    if (prev && failed(prev) && top(prev) <= w) return backOff(0.1, `You fell below ${lo} reps in two working sessions.`);
+    return { weight: w, move: 'hold', note: `${w} lb again. One of your last working sets fell below ${lo} reps. Try this weight again.` };
   }
-  if (last.sets.length >= Math.min(sets, 3) && last.sets.every((s) => s.reps >= hi)) {
-    const up = stepUp(w, step);
-    return { weight: up, move: 'up', note: `${up} lb today. You hit ${hi} on every set at ${w}, so it goes up.` };
+  const required = Math.min(sets, 3);
+  if (last.sets.every((s) => s.reps >= hi)) {
+    if (last.sets.some((s) => s.weight !== w)) {
+      return { weight: w, move: 'hold', note: `You hit ${hi} reps with different weights. Use the same weight for ${required} working sets before increasing it.` };
+    }
+    if (last.sets.length < required) {
+      return { weight: w, move: 'hold', note: `You hit ${hi} reps at ${w} lb. Aim for ${required} working sets at that weight before increasing it.` };
+    }
+    const up = Math.min(MAX_LOG_WEIGHT, stepUp(w, step));
+    if (up === w) return { weight: w, move: 'hold', note: `${w} lb again. You reached the maximum weight the log accepts.` };
+    return { weight: up, move: 'up', note: `${up} lb today. You hit ${hi} reps on every working set at ${w} lb.` };
   }
-  return { weight: w, move: 'hold', note: `${w} lb today. Same weight, build every set toward ${hi} reps.` };
+  return { weight: w, move: 'hold', note: `Keep ${w} lb. Build toward ${hi} reps on every set.` };
 }
 
 export const allItems = (session) => session.blocks.flatMap((b) => b.items);

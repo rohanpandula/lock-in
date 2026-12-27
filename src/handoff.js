@@ -18,7 +18,7 @@ export function workoutGoal(session) {
     if (i.suggest.move !== 'hold' || sets.length !== i.sets || weight <= 0 ||
         !sets.every(s => s.weight === weight && s.reps >= i.reps[0])) continue;
     if (sets.reduce((sum, s) => sum + Math.max(0, hi - s.reps), 0) === 1) {
-      return `${name(i)} · One rep to go. Last time at ${weight} lb you did ${sets.map(s => s.reps).join(', ')}. Aim for ${hi} on every set.`;
+      return `${name(i)} · One rep to go. Your last working sets at ${weight} lb were ${sets.map(s => s.reps).join(', ')}. Aim for ${hi} on every set.`;
     }
   }
   const lift = lifts.find(i => i.suggest.move === 'up') || lifts[0];
@@ -27,21 +27,28 @@ export function workoutGoal(session) {
   return first ? `${name(first)} · Start with ${first.sets} sets of ${first.reps.join('–')} reps to establish your baseline.` : null;
 }
 
-// Only the display fields leave this log. Movement IDs are retained to
+// Include the originating request so a lost reply can be confirmed without
+// exposing the trainer payload. Movement IDs are retained to
 // distinguish similarly named custom moves, never as activity identifiers.
 export function receipt(record, autoSync) {
   if (!record || record.dismissed) return null;
-  const { key, title, workout, minutes, sentAt, result } = record;
-  return { key, status:result ? 'completed' : 'sent', title, workout, minutes, sentAt, autoSync, result };
+  const { key, requestId, title, workout, minutes, sentAt, result } = record;
+  return { key, requestId, status:result ? 'completed' : record.reviewId ? 'review' : 'sent', title, workout, minutes, sentAt, autoSync, result };
 }
 
-export function matchesSent(record, { title, at, sets }) {
+export function matchesSent(record, activity) {
+  return sentMatch(record, activity) === 'completed';
+}
+
+export function sentMatch(record, { title, at, sets }) {
   if (!record || record.result || record.dismissed || title !== record.title ||
       !Number.isFinite(at) || at < record.sentAt - 30000 || at > record.sentAt + 86400000) return false;
   const ids = new Set(sets.map(s => s.movementId));
   if (!ids.size || [...ids].some(id => !record.moves.some(m => m.id === id))) return false;
   // Tonal can omit zero-rep, timed Aero intervals.
-  return record.moves.every(m => m.timed || ids.has(m.id));
+  if (record.moves.every(m => m.timed || ids.has(m.id))) return 'completed';
+  // A unique subset suggests a changed session. It cannot confirm the template.
+  return record.moves.some(m => !m.timed && ids.has(m.id)) ? 'review' : false;
 }
 
 export function completedResult(plan, sessionId, sets, duration, date, historyFor, manual = false) {
@@ -71,7 +78,7 @@ export function completedResult(plan, sessionId, sets, duration, date, historyFo
       next:`You hit ${hi} reps on every set. Try ${step.weight} lb for ${lo} reps next time.` };
     fallback ??= { ...summary, headline:'Workout complete', detail, next:step.move === 'down'
       ? `Next time, try ${step.weight} lb after two sessions below ${lo} reps.`
-      : `Keep ${step.weight} lb next time. Build toward ${hi} reps on every set.` };
+      : step.note };
   }
   return fallback || (manual ? null : { ...summary, headline:'Workout complete', detail:'Your completed sets are in History.',
     next:'Today will use these sets to choose the next exercises.' });

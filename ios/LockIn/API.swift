@@ -130,7 +130,7 @@ private struct Pairing: Codable {
             status = SecItemAdd(Self.query.merging(values) { _, new in new } as CFDictionary, nil)
         }
         guard status == errSecSuccess else {
-            throw LockAPIError(status: 0, message: "Couldn’t save this pairing in Keychain. Unlock your phone and use a new code.")
+            throw LockAPIError(status: 0, message: "Couldn’t save this pairing in Keychain. Unlock this device and use a new code.")
         }
     }
 
@@ -187,7 +187,7 @@ private struct Pairing: Codable {
     }
 
     private func request(_ path: String, body: Data? = nil, login: Bool = false) async throws -> (Data, HTTPURLResponse) {
-        guard login || isPaired else { throw LockAPIError(status: 401, message: "Pair this phone to continue.") }
+        guard login || isPaired else { throw LockAPIError(status: 401, message: "Pair this device to continue.") }
         let current = generation
         let order = Date() >= retryLAN ? [Origin.lan, Origin.wan] : [Origin.wan, Origin.lan]
         var failure = LockAPIError(status: 0, message: "Can’t reach Lock In. Check your connection and try again.")

@@ -1,7 +1,8 @@
-#if os(iOS) || os(watchOS)
 import Foundation
+#if os(iOS) || os(watchOS)
 import Combine
 import WatchConnectivity
+#endif
 
 // The phone owns every edit. Only the current public exercise, timer and a
 // single-use command token cross the bridge. No server credential, notes,
@@ -22,6 +23,7 @@ struct WatchCue: Codable, Equatable {
 private struct WatchFrame: Codable {
     let issued: Date
     let cue: WatchCue?
+    var expires: Date { issued.addingTimeInterval(3 * 3600) }
 }
 
 enum WatchAction: String, Codable {
@@ -40,6 +42,30 @@ private struct WatchReply: Codable {
     let accepted: Bool
 }
 
+// A delayed reading has only the remainder of its original display window.
+// Clamp small clock differences so a future timestamp never extends it.
+enum PulseWindow {
+    // The main actor can be busy when an expiry task becomes runnable.
+    // Check the same deadline on every read, including the first repaint.
+    struct Reading {
+        let bpm: Int
+        let expires: ContinuousClock.Instant
+
+        func visible(at now: ContinuousClock.Instant = .now) -> Int? {
+            now < expires ? bpm : nil
+        }
+    }
+
+    static let lifetime: TimeInterval = 20
+    static func remaining(for sample: Date, at now: Date = .now) -> TimeInterval {
+        max(0, lifetime - max(0, now.timeIntervalSince(sample)))
+    }
+
+    static func deadline(for sample: Date) -> ContinuousClock.Instant {
+        .now + .seconds(remaining(for: sample))
+    }
+}
+
 // Sent only by interactive WC messages. Never queued or stored in application context.
 private struct Pulse: Codable {
     let session: UUID
@@ -50,7 +76,8 @@ private struct Pulse: Codable {
 #if os(iOS)
 @MainActor final class WatchBridge: NSObject, ObservableObject, WCSessionDelegate {
     static let shared = WatchBridge()
-    @Published private(set) var heartRate: Int?
+    @Published private var reading: PulseWindow.Reading?
+    var heartRate: Int? { reading?.visible() }
     private var heartExpiry: Task<Void, Never>?
     private var lastPulse = Date.distantPast
     private var sessionKey: String?
@@ -70,7 +97,10 @@ private struct Pulse: Codable {
     func update(_ store: TrainingStore) {
         guard WCSession.isSupported() else { return }
         let cue = cue(for: store)
-        guard cue != frame.cue || frame.issued == .distantPast else { return }
+        // An unchanged cue still needs a fresh issue time after the Watch
+        // expires its local copy. An empty frame never needs renewal.
+        let expired = cue != nil && frame.expires <= Date()
+        guard cue != frame.cue || frame.issued == .distantPast || expired else { return }
         frame = WatchFrame(issued: .now, cue: cue)
         publish()
     }
@@ -87,9 +117,11 @@ private struct Pulse: Codable {
         if key != sessionKey {
             sessionKey = key
             sessionID = UUID()
+            lastPulse = .distantPast
             resetPulse()
         }
         let item = workout.blocks[snapshot.block].items[snapshot.movement]
+        let rows = live.rows(for: item)
         return WatchCue(session: sessionID, token: snapshot.token, exercise: item.name,
                         completed: snapshot.completed, total: snapshot.total,
                         canComplete: snapshot.canComplete, hasNext: snapshot.hasNext,
@@ -97,8 +129,8 @@ private struct Pulse: Codable {
                         restEnd: snapshot.restEnd, intervalEnd: snapshot.intervalEnd,
                         pausedSeconds: snapshot.pausedSeconds, rounds: item.rounds ?? 0,
                         work: item.work ?? 0, rest: item.rest,
-                        nextSet: live.rows(for: item).firstIndex { !$0.done }.map { $0 + 1 },
-                        sets: item.rowCount, repRange: item.repRange)
+                        nextSet: rows.firstIndex { !$0.done }.map { $0 + 1 },
+                        sets: rows.count, repRange: item.repRange)
     }
 
     private func publish() {
@@ -116,19 +148,21 @@ private struct Pulse: Codable {
     private func resetPulse() {
         heartExpiry?.cancel()
         heartExpiry = nil
-        if heartRate != nil { heartRate = nil }
+        if reading != nil { reading = nil }
     }
 
     private func receive(_ pulse: Pulse) {
         guard pulse.session == frame.cue?.session, pulse.at > lastPulse,
-              abs(pulse.at.timeIntervalSinceNow) < 20 else { return }
+              abs(pulse.at.timeIntervalSinceNow) < PulseWindow.lifetime else { return }
         lastPulse = pulse.at
         guard let bpm = pulse.bpm, (1...300).contains(bpm) else { resetPulse(); return }
-        heartRate = bpm
         heartExpiry?.cancel()
+        let deadline = PulseWindow.deadline(for: pulse.at)
+        reading = .init(bpm: bpm, expires: deadline)
         heartExpiry = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(20)) } catch { return }
-            self?.heartRate = nil
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.reading = nil
         }
     }
 
@@ -159,7 +193,16 @@ private struct Pulse: Codable {
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState,
                              error: Error?) {
-        Task { @MainActor in self.publish() }
+        Task { @MainActor in
+            if activationState == .notActivated {
+                // Retry on the next foreground transition. Retain only the
+                // latest cue and never resend a workout action.
+                self.started = false
+                self.resetPulse()
+            } else if activationState == .activated {
+                self.publish()
+            }
+        }
     }
     nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
         Task { @MainActor in self.resetPulse(); self.publish() }
@@ -201,27 +244,42 @@ import WatchKit
     private var pending: UUID?
     private var needsRefresh = true
 
-    var canAct: Bool { connected && !busy && !needsRefresh }
+    var canAct: Bool { connected && !busy && !needsRefresh && cue?.token.isEmpty == false }
+
+    var connectionNotice: String? {
+        guard !busy else { return nil }
+        if !connected { return "Check your iPhone connection." }
+        return needsRefresh ? message ?? "Refresh to check your workout." : nil
+    }
 
     func start() {
         guard WCSession.isSupported() else { return }
         let wc = WCSession.default
         wc.delegate = self
         if wc.activationState == .activated { reconnect() }
-        else { wc.activate() }
+        else { disconnect(); wc.activate() }
+    }
+
+    private func disconnect() {
+        // A reply from this connection can no longer confirm the latest set.
+        pending = nil
+        timeout?.cancel()
+        needsRefresh = true
+        connected = false
+        busy = false
+        message = nil
     }
 
     private func reconnect() {
         let wc = WCSession.default
         guard wc.activationState == .activated else {
-            connected = false
-            needsRefresh = true
+            disconnect()
             return
         }
         connected = wc.isReachable
         if let data = wc.receivedApplicationContext["workout"] as? Data { receive(data) }
-        if connected && !busy { send(.refresh) }
-        if !connected { needsRefresh = true }
+        if !connected { disconnect() }
+        else if !busy { send(.refresh) }
     }
 
     private func receive(_ data: Data) {
@@ -232,19 +290,21 @@ import WatchKit
         guard frame.issued > latest else { return }
         latest = frame.issued
         expiry?.cancel()
-        let lifetime = frame.issued.addingTimeInterval(3 * 3600).timeIntervalSinceNow
+        let lifetime = frame.expires.timeIntervalSinceNow
         guard let next = frame.cue, lifetime > 0 else { cue = nil; message = nil; return }
+        if cue != next { message = nil }
         cue = next
         expiry = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(lifetime)) } catch { return }
             self?.cue = nil
+            self?.message = nil
         }
     }
 
-    func pulse(_ bpm: Int?, session: UUID) {
+    func pulse(_ bpm: Int?, at: Date, session: UUID) {
         let wc = WCSession.default
         guard wc.activationState == .activated, wc.isReachable,
-              let data = try? JSONEncoder().encode(Pulse(session: session, at: .now, bpm: bpm)) else { return }
+              let data = try? JSONEncoder().encode(Pulse(session: session, at: at, bpm: bpm)) else { return }
         wc.sendMessageData(data, replyHandler: nil, errorHandler: nil)
     }
 
@@ -252,8 +312,7 @@ import WatchKit
         let wc = WCSession.default
         guard !busy, action == .refresh || canAct else { return }
         guard wc.activationState == .activated && wc.isReachable else {
-            connected = false
-            needsRefresh = true
+            disconnect()
             return
         }
         let request = WatchRequest(action: action, token: cue?.token, session: cue?.session)
@@ -279,7 +338,8 @@ import WatchKit
         pending = nil
         busy = false
         timeout?.cancel()
-        connected = WCSession.default.isReachable
+        guard WCSession.default.isReachable else { disconnect(); return }
+        connected = true
         // Never enqueue or repeat a mutation after a missing acknowledgement.
         guard let reply else {
             needsRefresh = true
@@ -287,6 +347,7 @@ import WatchKit
             return
         }
         needsRefresh = false
+        guard reply.frame.issued >= latest else { return }
         apply(reply.frame)
         message = reply.message
         if action != .refresh { WKInterfaceDevice.current().play(reply.accepted ? .click : .failure) }
@@ -307,5 +368,4 @@ import WatchKit
         Task { @MainActor in self.receive(messageData) }
     }
 }
-#endif
 #endif

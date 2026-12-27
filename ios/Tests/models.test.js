@@ -61,7 +61,7 @@ async function exercise(t, suite, sources) {
   t.diagnostic(stdout.trim());
 }
 
-test('native workout models against a fresh Lock In server', t => exercise(t, 'ModelTests', []));
+test('native workout models against a fresh Lock In server', t => exercise(t, 'ModelTests', ['ios/LockIn/WatchBridge.swift']));
 test('native offline drafts and concurrent devices', t =>
   exercise(t, 'SyncTests', ['-DLOCKIN_SYNC_TESTS', 'ios/LockIn/TrainingStore.swift', 'ios/LockIn/WorkoutAttributes.swift', 'ios/LockIn/WorkoutActivity.swift', 'ios/LockIn/WorkoutCommands.swift',
     'ios/LockIn/ZoneTotals.swift', 'ios/LockIn/WidgetSnapshot.swift']));

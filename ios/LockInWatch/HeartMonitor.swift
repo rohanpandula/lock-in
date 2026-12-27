@@ -5,7 +5,8 @@ import HealthKit
 // Heart rate and saving are two separate choices. Recording permission alone
 // never opts the user into a second workout when Tonal is writing to Health.
 @MainActor final class HeartMonitor: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuilderDelegate {
-    @Published private(set) var bpm: Int?
+    @Published private var reading: PulseWindow.Reading?
+    var bpm: Int? { reading?.visible() }
     @Published private(set) var active = false
     @Published private(set) var notice: String?
     @Published private(set) var collecting = false
@@ -16,7 +17,7 @@ import HealthKit
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
     private var expiry: Task<Void, Never>?
-    private var send: ((Int?) -> Void)?
+    private var send: ((Int?, Date) -> Void)?
     private var attempt = UUID()
     private var lastSample = Date.distantPast
 
@@ -54,7 +55,7 @@ import HealthKit
             workoutSession.delegate = self
             session = workoutSession
             builder = collector
-            send = { [weak link] bpm in link?.pulse(bpm, session: cue.session) }
+            send = { [weak link] bpm, at in link?.pulse(bpm, at: at, session: cue.session) }
             let now = Date()
             lastSample = now
             notice = "Waiting for heart rate…"
@@ -111,19 +112,20 @@ import HealthKit
         }
         session = nil
         builder = nil
-        send?(nil)
+        send?(nil, .now)
         send = nil
-        bpm = nil
+        reading = nil
         active = false
         notice = nil
     }
 
-    private func waitForSample() {
+    private func waitForSample(until deadline: ContinuousClock.Instant = PulseWindow.deadline(for: .now)) {
         expiry?.cancel()
         expiry = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(20)) } catch { return }
-            self?.bpm = nil
-            self?.send?(nil)
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.reading = nil
+            self?.send?(nil, .now)
             self?.notice = "No reading. Check watch fit and heart rate access."
         }
     }
@@ -152,14 +154,15 @@ import HealthKit
                   let stats = workoutBuilder.statistics(for: self.heart),
                   let quantity = stats.mostRecentQuantity(),
                   let at = stats.mostRecentQuantityDateInterval()?.end,
-                  at > self.lastSample, abs(at.timeIntervalSinceNow) < 20 else { return }
+                  at > self.lastSample, abs(at.timeIntervalSinceNow) < PulseWindow.lifetime else { return }
             let rate = quantity.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
             guard (1...300).contains(rate) else { return }
             self.lastSample = at
-            self.bpm = Int(rate.rounded())
-            self.send?(self.bpm)
+            let deadline = PulseWindow.deadline(for: at)
+            self.reading = .init(bpm: Int(rate.rounded()), expires: deadline)
+            self.send?(self.bpm, at)
             self.notice = nil
-            self.waitForSample()
+            self.waitForSample(until: deadline)
         }
     }
 }

@@ -30,10 +30,12 @@ struct WorkoutAttributes: Codable {
         var isInterval: Bool = false
         var canComplete: Bool = false
         var hasNext: Bool = false
+        // Paused durations use plan positions only. No custom exercise labels.
+        var suspendedIntervals: [Int: TimeInterval]?
 
         enum CodingKeys: String, CodingKey {
             case exercise, completed, total, restEnd, intervalEnd, intervalPaused, block, movement, pausedSeconds
-            case token = "actionRevision", isInterval, canComplete, hasNext
+            case token = "actionRevision", isInterval, canComplete, hasNext, suspendedIntervals
         }
     }
 }

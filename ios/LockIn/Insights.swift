@@ -11,22 +11,23 @@ private let insightDay: DateFormatter = {
     return format
 }()
 
-private func dayLabel(_ day: String) -> String {
+func dayLabel(_ day: String) -> String {
     insightDay.date(from: day)?.formatted(date: .abbreviated, time: .omitted) ?? day
+}
+
+private func removalNote(_ note: String?) -> String {
+    guard let note else { return "" }
+    let text = note.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    return text.isEmpty ? "" : "\n" + String(text.prefix(80)) + (text.count > 80 ? "…" : "")
 }
 
 private func number(_ value: Double) -> String {
     value.formatted(.number.precision(.fractionLength(0...1)))
 }
 
-private func duration(_ hours: Double) -> String {
-    let minutes = Int((hours * 60).rounded())
-    return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
-}
-
-private func signed(_ value: Double, asTime: Bool = false) -> String {
+private func signed(_ value: Double) -> String {
     let sign = value < 0 ? "−" : value > 0 ? "+" : ""
-    return sign + (asTime ? duration(abs(value)) : number(abs(value)))
+    return sign + number(abs(value))
 }
 
 private struct InsightRemoval: Encodable { let id: Int }
@@ -34,6 +35,7 @@ private struct InsightRequest: Encodable {}
 
 private struct InsightHistory: Decodable {
     let sessions: [InsightSession]
+    let next: String?
 }
 
 private struct InsightSession: Decodable, Identifiable {
@@ -51,6 +53,12 @@ private struct InsightSession: Decodable, Identifiable {
         let custom: Bool
         let mode: String?
         let sets: [Work]
+        var detail: String {
+            sets.map { set in
+                if mode == "aero", let rounds = set.reps { return "\(rounds) \(rounds == 1 ? "round" : "rounds")" }
+                return set.label
+            }.joined(separator: "   ·   ")
+        }
     }
 
     let id: Int
@@ -65,11 +73,24 @@ private struct InsightSession: Decodable, Identifiable {
         return source == "manual" ? text.components(separatedBy: " · ")[0] : text
     }
 
+    var removalDetails: String {
+        let details = [name, dayLabel(date), summary].filter { !$0.isEmpty }.joined(separator: " · ")
+        let effect = source == "tonal"
+            ? "\nThis removes it from Lock In. It stays on Tonal and may return on the next sync." : ""
+        return details + removalNote(notes) + effect
+    }
+
     var summary: String {
         var parts = [String]()
-        if let elapsed = duration_s, elapsed > 0 { parts.append("\(Int((elapsed / 60).rounded())) min") }
-        else if let minutes { parts.append("\(minutes) min") }
-        let count = moves.flatMap(\.sets).compactMap(\.reps).count
+        if let elapsed = duration_s, elapsed > 0 {
+            let rounded = Int((elapsed / 60).rounded())
+            parts.append(rounded > 0 ? "\(rounded) min" : "<1 min")
+        } else if let minutes, minutes > 0 {
+            parts.append(source == "tonal" ? "\(minutes) min" : "\(minutes) min plan")
+        }
+        let count = moves.filter { $0.mode != "aero" }.flatMap(\.sets).compactMap(\.reps).count
+        let rounds = moves.filter { $0.mode == "aero" }.flatMap(\.sets).compactMap(\.reps).reduce(0, +)
+        if rounds > 0 { parts.append(rounds == 1 ? "1 round" : "\(rounds) rounds") }
         if count > 0 { parts.append(count == 1 ? "1 set" : "\(count) sets") }
         if let volume, volume > 0 { parts.append("\(number(volume.rounded())) lb volume") }
         if effort == "easy" { parts.append("Easy") }
@@ -80,6 +101,9 @@ private struct InsightSession: Decodable, Identifiable {
 struct HistoryScreen: View {
     @EnvironmentObject var store: TrainingStore
     @State private var sessions: [InsightSession]?
+    @State private var nextPage: String?
+    @State private var historyLoadID = UUID()
+    @State private var loadingEarlier = false
     @State private var removal: InsightSession?
     @State private var deleting = false
     @State private var failed = false
@@ -96,6 +120,13 @@ struct HistoryScreen: View {
                             ForEach(sessions) { session in
                                 workout(session, split: split, active: current.id == session.id)
                                     .id(session.id)
+                            }
+                            if nextPage != nil {
+                                Button(loadingEarlier ? "Loading…" : "Show earlier workouts") {
+                                    Task { await load(earlier: true) }
+                                }
+                                .buttonStyle(.bordered).tint(Color.lime)
+                                .disabled(loadingEarlier || deleting)
                             }
                         }
                         .onAppear {
@@ -133,25 +164,35 @@ struct HistoryScreen: View {
         .task(id: store.changeID) { await load() }
         .refreshable { await load() }
         .alert(item: $removal) { session in
-            Alert(title: Text("Delete workout?"), message: Text("\(session.name) · \(dayLabel(session.date))"),
+            Alert(title: Text("Delete workout?"), message: Text(session.removalDetails),
                   primaryButton: .destructive(Text("Delete")) { Task { await remove(session) } },
                   secondaryButton: .cancel())
         }
     }
 
-    private func load() async {
+    private func load(earlier: Bool = false) async {
+        guard !earlier || (!loadingEarlier && nextPage != nil) else { return }
+        let id = UUID()
+        historyLoadID = id
+        loadingEarlier = earlier
+        defer { if id == historyLoadID { loadingEarlier = false } }
         do {
-            let result: InsightHistory = try await store.api.get("/api/history")
-            guard !Task.isCancelled else { return }
-            if !result.sessions.contains(where: { $0.id == selected }) {
-                selected = result.sessions.first?.id
+            let suffix = earlier ? nextPage.map { "?before=\($0)" } ?? "" : ""
+            let result: InsightHistory = try await store.api.get("/api/history" + suffix)
+            guard historyLoadID == id, store.paired, !Task.isCancelled else { return }
+            let previous = earlier ? sessions ?? [] : []
+            let known = Set(previous.map(\.id))
+            let rows = previous + result.sessions.filter { !known.contains($0.id) }
+            if !rows.contains(where: { $0.id == selected }) {
+                selected = rows.first?.id
                 if let selected { expanded.insert(selected) }
             }
-            expanded.formIntersection(result.sessions.map(\.id))
-            sessions = result.sessions
+            expanded.formIntersection(rows.map(\.id))
+            sessions = rows
+            nextPage = result.next
             failed = false
         } catch {
-            guard !Task.isCancelled else { return }
+            guard historyLoadID == id, store.paired, !Task.isCancelled else { return }
             failed = true
             store.report(error)
         }
@@ -163,6 +204,7 @@ struct HistoryScreen: View {
         defer { deleting = false }
         do {
             let _: Ack = try await store.api.post("/api/sessions/delete", InsightRemoval(id: session.id))
+            if store.result?.id == session.id { store.result = nil }
             sessions?.removeAll { $0.id == session.id }
             await store.refresh()
         } catch { store.report(error) }
@@ -222,7 +264,7 @@ struct HistoryScreen: View {
                         Text([move.custom ? "Custom" : nil, move.mode?.capitalized].compactMap { $0 }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(Color.muted)
                     }
-                    Text(move.sets.map(\.label).joined(separator: "   ·   "))
+                    Text(move.detail)
                         .font(.callout.monospacedDigit()).foregroundStyle(Color.lime)
                 }
                 .accessibilityElement(children: .combine)
@@ -266,11 +308,14 @@ private struct InsightState: Decodable {
     }
     let today: String
     let recovery: InsightRecovery
+    let next: Dashboard.Next
     let ha: Bridge
     let body: Reading?
     let bodyError: String?
     let tonal: Tonal
-    let shots: [InsightShot]
+    var shots: [InsightShot]
+    var shotsNext: String?
+    var lastAddedShot: InsightShot?
 }
 
 private struct InsightBaseline: Decodable {
@@ -284,7 +329,6 @@ private struct InsightBaseline: Decodable {
 private struct InsightRecovery: Decodable {
     let source: String?
     let level, reason: String
-    let suggestedMinutes: Int
     let rebound, mismatch: Bool
     let readiness, oura, hours, withings, wakeups, bedHours: Double?
     let excluded: [String]
@@ -364,6 +408,15 @@ private struct InsightTrend: View {
                 }
                 .chartYAxis { AxisMarks(values: [0, 50, 100]) }
                 .chartXSelection(value: $cursor)
+                .chartGesture { proxy in
+                    SpatialTapGesture().onEnded { tap in
+                        proxy.selectXValue(at: tap.location.x)
+                    }.simultaneously(with: DragGesture(minimumDistance: 12).onChanged { drag in
+                        if abs(drag.translation.width) > abs(drag.translation.height) {
+                            proxy.selectXValue(at: drag.location.x)
+                        }
+                    })
+                }
                 .frame(height: 154)
                 if baseline.usable {
                     Text("Median \(number(baseline.median)) across \(baseline.n) prior nights")
@@ -388,16 +441,16 @@ private struct InsightRecoveryCard: View {
         }
     }
 
-    private func reading(_ name: String, _ value: Double?, key: String? = nil, time: Bool = false) -> some View {
+    private func reading(_ name: String, _ value: Double?, key: String? = nil, format: RecoveryFormat = .number("")) -> some View {
         let typical = key.flatMap { recovery.baseline[$0] }
         return VStack(alignment: .leading, spacing: 4) {
             Text(name).font(.caption).foregroundStyle(Color.muted)
-            Text(value.map { time ? duration($0) : number($0) } ?? "—")
+            Text(value.map(format.text) ?? "—")
                 .font(.title3.bold().monospacedDigit())
             if let value, value > 0, let typical, typical.usable {
-                Text("\(signed(value - typical.median, asTime: time)) vs median")
+                Text(format.comparison(value, median: typical.median))
                     .font(.caption2).foregroundStyle(Color.muted)
-                Text("\(time ? duration(typical.median) : number(typical.median)) · \(typical.n) nights")
+                Text("\(format.text(typical.median)) · \(typical.n) nights")
                     .font(.caption2).foregroundStyle(Color.muted)
             }
         }
@@ -414,7 +467,7 @@ private struct InsightRecoveryCard: View {
                 .font(.subheadline.weight(.semibold)).foregroundStyle(Color.lime)
             Text(recovery.headline).font(.title.bold())
             if recovery.source != nil {
-                Text("Suggested workout · \(recovery.suggestedMinutes) min")
+                Text("Suggested workout · \(state.next.minutes) min")
                     .font(.headline)
             }
             Text(recovery.reason).font(.callout).foregroundStyle(Color.muted)
@@ -425,10 +478,11 @@ private struct InsightRecoveryCard: View {
                 InsightTrend(baseline: reference, today: state.today, current: recovery.readiness, cursor: $cursor)
             }
             if primary {
+                Text("Latest readings").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
                 readings {
                     reading("Readiness", recovery.readiness, key: "readiness")
                     reading("Sleep score", recovery.oura, key: "sleep")
-                    reading("Asleep", recovery.hours, key: "ourahours", time: true)
+                    reading("Asleep", recovery.hours, key: "ourahours", format: .sleep)
                 }
                 if !recovery.baseline.values.contains(where: \.usable) {
                     Text("Comparisons need seven dated nights in the past four weeks, including one in the last three nights.")
@@ -441,7 +495,7 @@ private struct InsightRecoveryCard: View {
                 readings {
                     reading("Sleep score", recovery.withings)
                     reading("Wake-ups", recovery.wakeups)
-                    reading("Stage total", recovery.bedHours, time: true)
+                    reading("Stage total", recovery.bedHours, format: .sleep)
                 }
                 if recovery.mismatch {
                     Text("Sleep durations differ by over an hour. Only Oura informs this estimate.")
@@ -468,10 +522,22 @@ private struct InsightShot: Decodable, Identifiable {
     let id: Int
     let date, kind: String
     let dose, note: String?
+
+    var label: String { [kind, dose ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") }
+    var removalLabel: String {
+        let detail = dose.flatMap { $0.isEmpty ? nil : " · " + $0 } ?? ""
+        return "Remove \(kind) shot from \(dayLabel(date))" + detail
+    }
+}
+
+private struct EarlierShots: Decodable {
+    let shots: [InsightShot]
+    let next: String?
 }
 
 private struct InsightShotInput: Encodable {
     let kind, dose, date: String
+    let requestId: UUID
 }
 
 struct BodyScreen: View {
@@ -482,10 +548,14 @@ struct BodyScreen: View {
     @State private var state: InsightState?
     @State private var strength: InsightStrength?
     @State private var strengthChecked = false
+    @State private var loadID = UUID()
+    @State private var refreshing = false
     @State private var failed = false
     @State private var adding = false
     @State private var deleting = false
     @State private var removal: InsightShot?
+    @State private var loadingShots = false
+    @State private var shotConfirmation: String?
 
     var body: some View {
         Group {
@@ -504,7 +574,7 @@ struct BodyScreen: View {
                     VStack(alignment: .leading, spacing: 14) {
                         if state.ha.configured { composition(state) }
                         if state.tonal.configured { strengthView }
-                        shotLog(state.shots)
+                        shotLog(state)
                     }
                 }
             } else {
@@ -520,20 +590,25 @@ struct BodyScreen: View {
         }
         .background(Color.ink)
         .navigationTitle("Body")
-        .task(id: store.changeID) { await load() }
-        .refreshable { await refreshReadings() }
+        .task(id: store.changeID) { if !refreshing { await load() } }
+        .refreshable {
+            // Replacing the readings can recreate the scrolling pane. Allow
+            // the score request to finish even when that cancels the gesture.
+            await Task { await refreshReadings() }.value
+        }
         .sheet(isPresented: $adding) {
             if let day = state?.today {
                 InsightShotEditor(today: insightDay.date(from: day) ?? Date()) { input in
-                    let _: Ack = try await store.api.post("/api/shots", input)
+                    let _: Ack = try await store.api.confirmedSave("/api/shots", input, kind: "shot", id: input.requestId)
                     adding = false
-                    await updateShots()
+                    let detail = [input.kind, input.dose, dayLabel(input.date)].filter { !$0.isEmpty }.joined(separator: " · ")
+                    await updateShots("Shot saved. " + detail)
                 }
                 .presentationDetents([.medium, .large])
             }
         }
         .alert(item: $removal) { shot in
-            Alert(title: Text("Remove shot?"), message: Text("\(shot.kind) · \(dayLabel(shot.date))"),
+            Alert(title: Text("Remove shot?"), message: Text("\(shot.label) · \(dayLabel(shot.date))" + removalNote(shot.note)),
                   primaryButton: .destructive(Text("Remove")) { Task { await remove(shot) } },
                   secondaryButton: .cancel())
         }
@@ -609,47 +684,91 @@ struct BodyScreen: View {
         }
     }
 
-    private func shotLog(_ shots: [InsightShot]) -> some View {
+    private func shotLog(_ log: InsightState) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             TrainingLine {
                 Label("Shot log", systemImage: "syringe").font(.headline)
             } trailing: {
                 Button { adding = true } label: { Label("Add shot", systemImage: "plus") }
                     .buttonStyle(.bordered).tint(Color.lime)
+                    .disabled(deleting || store.busy || store.hasPendingEdits)
             }
-            if shots.isEmpty {
+            if let shotConfirmation {
+                Label(shotConfirmation, systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(Color.lime).font(.callout)
+                if !store.offline {
+                    Button("Refresh list") { Task { await load() } }
+                        .frame(minHeight: 44).disabled(deleting)
+                }
+            } else if log.shots.isEmpty && log.lastAddedShot == nil {
                 Text("No shots logged.").font(.callout).foregroundStyle(Color.muted)
             }
             if store.hasPendingEdits {
                 Text("Sync your active workout before changing this log.").font(.caption).foregroundStyle(Color.muted)
             }
-            ForEach(shots) { entry in
+            if let latest = log.lastAddedShot, !log.shots.contains(where: { $0.id == latest.id }) {
+                Text("Last added · Earlier date").font(.caption).foregroundStyle(Color.muted)
+                shotRow(latest)
+            }
+            ForEach(log.shots) { entry in
                 Divider()
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text([entry.kind, entry.dose ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.body.weight(.semibold))
-                        Text(dayLabel(entry.date)).font(.caption).foregroundStyle(Color.muted)
-                        if let note = entry.note { Text(note).font(.footnote) }
-                    }
-                    Spacer()
-                    Button(role: .destructive) { removal = entry } label: {
-                        Image(systemName: "trash").frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Remove \(entry.kind) shot from \(dayLabel(entry.date))")
+                shotRow(entry)
+            }
+            if log.shotsNext != nil {
+                Button(loadingShots ? "Loading…" : "Show earlier shots") {
+                    Task { await loadEarlierShots() }
                 }
+                .buttonStyle(.bordered).tint(Color.lime)
+                .disabled(loadingShots || deleting)
             }
         }
-        .disabled(deleting || store.busy || store.hasPendingEdits)
         .trainingCard()
     }
 
+    private func loadEarlierShots() async {
+        guard !loadingShots, let before = state?.shotsNext else { return }
+        let current = loadID
+        loadingShots = true
+        defer { loadingShots = false }
+        do {
+            let page: EarlierShots = try await store.api.get("/api/shots?before=" + before)
+            guard current == loadID, store.paired, !Task.isCancelled, var updated = state,
+                  updated.shotsNext == before else { return }
+            let known = Set(updated.shots.map(\.id))
+            updated.shots += page.shots.filter { !known.contains($0.id) }
+            updated.shotsNext = page.next
+            state = updated
+        } catch {
+            if current == loadID, store.paired, !Task.isCancelled { store.report(error) }
+        }
+    }
+
+    private func shotRow(_ entry: InsightShot) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.label)
+                    .font(.body.weight(.semibold))
+                Text(dayLabel(entry.date)).font(.caption).foregroundStyle(Color.muted)
+                if let note = entry.note { Text(note).font(.footnote) }
+            }
+            Spacer()
+            Button(role: .destructive) { removal = entry } label: {
+                Image(systemName: "trash").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(entry.removalLabel)
+            .disabled(deleting || store.busy || store.hasPendingEdits)
+        }
+    }
+
     private func load(forceStrength: Bool = false) async {
+        let id = UUID()
+        loadID = id
         do {
             let latest: InsightState = try await store.api.get("/api/state")
-            guard !Task.isCancelled else { return }
+            guard loadID == id, store.paired, !Task.isCancelled else { return }
             let changed = latest.tonal.status?.at != state?.tonal.status?.at || state?.tonal.configured != true
             state = latest
+            shotConfirmation = nil
             failed = false
             guard latest.tonal.configured else {
                 strength = nil
@@ -660,22 +779,28 @@ struct BodyScreen: View {
             if forceStrength || changed || !strengthChecked {
                 strengthChecked = false
                 let result: InsightStrength = try await store.api.get("/api/tonal/strength")
-                guard !Task.isCancelled else { return }
+                guard loadID == id, store.paired, !Task.isCancelled else { return }
                 strength = result
                 strengthChecked = true
             }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard loadID == id, store.paired, !Task.isCancelled else { return }
             failed = true
-            if !strengthChecked {
+            if forceStrength || !strengthChecked {
                 strength = nil
                 strengthChecked = true
             }
-            store.report(error)
+            // A failed list read must not make a confirmed edit look rejected.
+            if shotConfirmation == nil || (error as? LockAPIError)?.status == 401 {
+                store.report(error)
+            }
         }
     }
 
     private func refreshReadings() async {
+        guard !refreshing, store.paired else { return }
+        refreshing = true
+        defer { refreshing = false }
         if state?.ha.configured == true {
             do {
                 let _: Ack = try await store.api.post("/api/ha/refresh", InsightRequest())
@@ -687,7 +812,10 @@ struct BodyScreen: View {
         await load(forceStrength: true)
     }
 
-    private func updateShots() async {
+    private func updateShots(_ confirmation: String) async {
+        // Discard any in-flight read that predates the acknowledged edit.
+        loadID = UUID()
+        shotConfirmation = confirmation
         let previous = store.changeID
         await store.refresh()
         if previous == store.changeID { await load() }
@@ -699,7 +827,9 @@ struct BodyScreen: View {
         defer { deleting = false }
         do {
             let _: Ack = try await store.api.post("/api/shots/delete", InsightRemoval(id: shot.id))
-            await updateShots()
+            state?.shots.removeAll { $0.id == shot.id }
+            if state?.lastAddedShot?.id == shot.id { state?.lastAddedShot = nil }
+            await updateShots("Shot removed.")
         } catch { store.report(error) }
     }
 }
@@ -713,7 +843,8 @@ private struct InsightShotEditor: View {
     @State private var kind = "GLP-1"
     @State private var dose = ""
     @State private var saving = false
-    @State private var failed = false
+    @State private var issue: String?
+    @State private var requestId = UUID()
 
     init(today: Date, save: @escaping (InsightShotInput) async throws -> Void) {
         self.today = today
@@ -733,7 +864,7 @@ private struct InsightShotEditor: View {
                         .textFieldStyle(.roundedBorder).autocorrectionDisabled()
                         .onChange(of: dose) { _, value in dose = String(value.prefix(60)) }
                     DatePicker("Date", selection: $date, in: ...today, displayedComponents: .date)
-                    if failed { Text("Couldn’t confirm the save. Check the shot log before retrying.").foregroundStyle(.orange) }
+                    if let issue { Text(issue).foregroundStyle(.orange) }
                     Button { Task { await submit() } } label: {
                         if saving { ProgressView().frame(maxWidth: .infinity) }
                         else { Text("Add shot").font(.headline).frame(maxWidth: .infinity) }
@@ -757,12 +888,14 @@ private struct InsightShotEditor: View {
         guard !saving else { return }
         saving = true
         defer { saving = false }
+        issue = nil
         do {
             try await save(.init(kind: kind, dose: dose.trimmingCharacters(in: .whitespacesAndNewlines),
-                                 date: insightDay.string(from: date)))
-        } catch {
-            failed = true
+                                 date: insightDay.string(from: date), requestId: requestId))
+        } catch let error as LockAPIError where error.status == 401 {
             store.report(error)
+        } catch {
+            issue = error.localizedDescription
         }
     }
 }

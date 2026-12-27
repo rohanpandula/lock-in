@@ -4,9 +4,32 @@ import Combine
 // The scanner only fills the code field. Never follow a scanned URL or use it
 // as the server address. LockAPI owns the connection and Keychain credential.
 enum PairInvite {
-    static func code(in text: String) -> String? {
-        let prefix = "https://lockin.roflix.club/#pair="
-        guard text.hasPrefix(prefix) else { return nil }
+    static func typedDigits(_ input: String) -> String {
+        let digits = input.filter { !$0.isWhitespace && $0 != "-" }
+        guard digits.count <= 8, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return "" }
+        return digits
+    }
+
+    // Both directions use the server this build already connects to. A scan
+    // can supply the eight digits only. It cannot choose an address.
+    private static let configuredHost = Bundle.main.object(forInfoDictionaryKey: "WANHost") as? String
+
+    private static func prefix(for host: String?) -> String? {
+        guard let host, !host.isEmpty,
+              let parts = URLComponents(string: "https://\(host)"),
+              let name = parts.host, !name.isEmpty, parts.user == nil, parts.password == nil,
+              parts.path.isEmpty, parts.query == nil, parts.fragment == nil else { return nil }
+        let port = parts.port.flatMap { $0 == 443 ? nil : ":\($0)" } ?? ""
+        return "https://\(name.lowercased())\(port)/#pair="
+    }
+
+    static func link(for code: String, host: String? = configuredHost) -> String? {
+        guard let prefix = prefix(for: host), code.utf8.count == 8, typedDigits(code) == code else { return nil }
+        return prefix + code
+    }
+
+    static func code(in text: String, host: String? = configuredHost) -> String? {
+        guard let prefix = prefix(for: host), text.hasPrefix(prefix) else { return nil }
         let digits = text.dropFirst(prefix.count)
         guard digits.utf8.count == 8, digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
         return String(digits)
@@ -74,6 +97,42 @@ struct PhoneDraft: Codable {
     var live = LiveWorkout(day: "", revision: 0, draft: [:])
     var restEnd: Date?
     var restSeconds = 0
+    var intervals: [String: WorkoutTiming]?
+    var currentIntervalID: String?
+
+    var currentInterval: Exercise? {
+        guard let intervals else { return nil }
+        return workout.exercises.first { $0.id == currentIntervalID && intervals[$0.id] != nil }
+    }
+
+    mutating func toggleInterval(_ item: Exercise, now: Date = .now) {
+        var clocks = intervals ?? [:]
+        var timing = clocks[item.id] ?? WorkoutTiming()
+        guard timing.remaining(for: item, now: now) > 0 else { return }
+        // Viewing a different exercise leaves the clock alone. Only starting
+        // another round pauses the current one, even for two Aero Pull blocks.
+        if timing.intervalEnd == nil {
+            for other in workout.exercises where other.id != item.id && clocks[other.id]?.intervalEnd != nil {
+                clocks[other.id]?.toggle(other, now: now)
+            }
+            restEnd = nil
+        }
+        timing.toggle(item, now: now)
+        clocks[item.id] = timing
+        currentIntervalID = item.id
+        intervals = clocks
+    }
+
+    mutating func extendRest(now: Date = .now) {
+        guard let end = restEnd else { return }
+        restEnd = max(now, end).addingTimeInterval(15)
+        restSeconds = (end > now ? restSeconds : 0) + 15
+    }
+
+    mutating func resetInterval(_ item: Exercise) {
+        intervals?[item.id] = nil
+        if currentIntervalID == item.id { currentIntervalID = nil }
+    }
 
     mutating func record(_ row: SetEntry, for item: Exercise, at index: Int, now: Date = Date()) throws {
         guard workout.exercises.contains(where: { $0.id == item.id }),
@@ -83,9 +142,14 @@ struct PhoneDraft: Codable {
         next.set(row, for: item, at: index)
         _ = try LogEntry(workout: workout, live: next, notes: "", omitUnchecked: true)
         live = next
+        resetInterval(item)
         if !row.done { restEnd = nil }
         else if !wasDone {
             let seconds = workout.following(item, at: index, in: live).rest
+            if seconds > 0, let active = currentInterval, intervals?[active.id]?.intervalEnd != nil {
+                intervals?[active.id]?.toggle(active, now: now)
+                currentIntervalID = nil
+            }
             restSeconds = seconds
             restEnd = seconds > 0 ? now.addingTimeInterval(Double(seconds)) : nil
         }
@@ -295,9 +359,7 @@ struct LocalLogScreen: View {
             }
         }
         .preferredColorScheme(.dark).tint(.lime)
-        .alert("On this device", isPresented: Binding(get: { phone.warning != nil }, set: { if !$0 { phone.warning = nil } })) {
-            Button("OK") { phone.warning = nil }
-        } message: { Text(phone.warning ?? "") }
+        .warningAlert("On this device", message: $phone.warning)
     }
 
     private var welcome: some View {
@@ -509,6 +571,7 @@ private struct Practice: View {
     let pair: (() -> Void)?
     @State private var step = Step.start
     @State private var sample: [SetEntry] = []
+    @State private var pendingEntry: SetEntry?
     @State private var deadline = Date()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -546,8 +609,9 @@ private struct Practice: View {
                         Text(editing ? "Change either sample number, then save to return to your review." :
                                 i == 0 ? "Log one set of each exercise, then rest. Adjust the sample numbers to try it." :
                                 "Your first set is in. Log this one to start the rest timer.").foregroundStyle(Color.muted)
-                        NumberEntry(entry: sample[i], bodyweight: false, sample: true,
+                        NumberEntry(original: sample[i], pending: $pendingEntry, bodyweight: false, sample: true,
                                     button: editing ? "Save changes" : "Log sample set") { row in
+                            pendingEntry = nil
                             sample[i] = row
                             if editing { step = .review }
                             else if i == 0 { step = .entry(1, editing: false) }
@@ -606,6 +670,7 @@ private struct Practice: View {
         case let .entry(i, editing):
             HStack {
                 Button {
+                    pendingEntry = nil
                     step = editing ? .review : i == 0 ? .start : .entry(0, editing: false)
                 } label: {
                     Label(editing ? "Review" : i == 0 ? "Plan" : "First set", systemImage: "arrow.left").frame(minHeight: 44)
@@ -680,11 +745,14 @@ private struct PracticeArt: View {
 }
 
 private struct NumberEntry: View {
-    @State var entry: SetEntry
+    // A fold can replace the entire pane. The workout screen keeps uncommitted
+    // numbers across layout changes without writing them into the saved set.
+    let original: SetEntry
+    @Binding var pending: SetEntry?
+    private var entry: SetEntry { pending ?? original }
     let bodyweight: Bool
     let sample: Bool
     let button: String
-    var changed: () -> Void = {}
     let commit: (SetEntry) -> Void
     @State private var error: String?
     @FocusState private var focused: Bool?
@@ -722,9 +790,12 @@ private struct NumberEntry: View {
     private func field(weight: Bool) -> some View {
         let label = weight ? "Weight · lb" : "Reps"
         let text = Binding<String>(get: { (weight ? entry.w : entry.r) ?? "" }, set: { value in
+            // SwiftUI may write the same value a second time when the keypad closes.
+            guard value != ((weight ? entry.w : entry.r) ?? "") else { return }
             error = nil
-            if weight { entry.w = value } else { entry.r = value }
-            changed()
+            var updated = entry
+            if weight { updated.w = value } else { updated.r = value }
+            pending = updated
         })
         return VStack(alignment: .leading, spacing: 8) {
             Text(label).kicker()
@@ -753,17 +824,36 @@ private struct NumberEntry: View {
 private struct Countdown: View {
     let deadline: Date
     let length: Int
+    var extend: (() -> Void)?
+    var dismiss: (() -> Void)?
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { clock in
             let left = max(0, Int(ceil(deadline.timeIntervalSince(clock.date))))
-            VStack(alignment: .leading, spacing: 8) {
+            let display = VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(left == 0 ? "Rest complete" : "Rest timer").kicker()
                     Spacer()
                     Text(String(format: "%d:%02d", left / 60, left % 60)).font(.title.bold().monospacedDigit())
-                        .foregroundStyle(Color.lime)
+                        .foregroundStyle(Color.lime).fixedSize()
                 }
                 ProgressView(value: min(Double(length), Double(left)), total: Double(max(1, length))).tint(.lime)
+            }
+            Group {
+                if let extend, let dismiss {
+                    let buttons = HStack(spacing: 16) {
+                        Button(action: extend) {
+                            Text("+15s").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        Button(action: dismiss) {
+                            Text(left == 0 ? "Done" : "Skip").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                    }.fixedSize()
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) { display; buttons }
+                        VStack(spacing: 12) { display; buttons }
+                    }
+                } else { display }
             }.sensoryFeedback(.success, trigger: left == 0) { _, done in done }
         }
     }
@@ -777,16 +867,16 @@ private struct PhoneTraining: View {
     @State private var index = 0
     @State private var discard = false
     @State private var review = false
-    @State private var editing = false
+    @State private var pendingEntry: SetEntry?
+    private var editing: Bool { pendingEntry != nil }
     @State private var revision = 0
-    @State private var timing = WorkoutTiming()
 
     private var draft: PhoneDraft? { phone.log?.draft }
 
     var body: some View {
         Group {
             if let draft {
-                let current = selection ?? draft.workout.blocks.lazy.compactMap { $0.pending(in: draft.live) }.first
+                let current = selection ?? draft.currentInterval ?? draft.workout.blocks.lazy.compactMap { $0.pending(in: draft.live) }.first
                 let pending = current.flatMap { draft.live.rows(for: $0).firstIndex { !$0.done } } ?? 0
                 let selectedIndex = selection == nil ? pending : index
                 TrainingPanes(spacing: 20) { _ in
@@ -801,7 +891,7 @@ private struct PhoneTraining: View {
                         if editing {
                             Text("Save or discard these numbers before moving on.").font(.footnote).foregroundStyle(Color.muted)
                             Button("Discard edits", role: .destructive) {
-                                editing = false
+                                pendingEntry = nil
                                 revision += 1
                             }.frame(minHeight: 44)
                         } else {
@@ -822,7 +912,6 @@ private struct PhoneTraining: View {
                                         Button {
                                             selection = item
                                             index = i
-                                            timing = .init()
                                         } label: {
                                             HStack {
                                                 Image(systemName: row.done ? "checkmark.circle.fill" : "circle")
@@ -844,16 +933,10 @@ private struct PhoneTraining: View {
                 .scrollDismissesKeyboard(.interactively)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let deadline = draft.restEnd {
-                        HStack(spacing: 16) {
-                            Countdown(deadline: deadline, length: draft.restSeconds)
-                            Button("+15s") {
-                                phone.update {
-                                    $0.draft?.restEnd = max(deadline, Date()).addingTimeInterval(15)
-                                    $0.draft?.restSeconds = (deadline < Date() ? 0 : draft.restSeconds) + 15
-                                }
-                            }.frame(minHeight: 44)
-                            Button("Skip") { phone.update { $0.draft?.restEnd = nil } }.frame(minHeight: 44)
-                        }.padding(16).background(.ultraThinMaterial)
+                        Countdown(deadline: deadline, length: draft.restSeconds,
+                                  extend: { phone.update { $0.draft?.extendRest() } },
+                                  dismiss: { phone.update { $0.draft?.restEnd = nil } })
+                            .padding(16).background(Color.panel)
                     }
                 }
             }
@@ -867,7 +950,8 @@ private struct PhoneTraining: View {
             }
             Button("Keep training", role: .cancel) {}
         } message: {
-            Text("Only the \(draft?.live.checked ?? 0) logged entries will be saved on this device.")
+            let count = draft?.live.checked ?? 0
+            Text("Only the \(count) logged \(count == 1 ? "entry" : "entries") will be saved on this device.")
         }
         .alert("Discard this workout?", isPresented: $discard) {
             Button("Discard", role: .destructive) {
@@ -892,8 +976,8 @@ private struct PhoneTraining: View {
             }
         } else {
             if let setup = item.setup { Text(setup).foregroundStyle(Color.muted) }
-            NumberEntry(entry: row, bodyweight: draft.workout.isBodyweight, sample: false,
-                        button: row.done ? "Save changes" : "Log set", changed: { editing = true }) { record($0, item, i) }
+            NumberEntry(original: row, pending: $pendingEntry, bodyweight: draft.workout.isBodyweight, sample: false,
+                        button: row.done ? "Save changes" : "Log set") { record($0, item, i) }
                 .id(revision)
         }
         if row.done && !editing {
@@ -903,8 +987,7 @@ private struct PhoneTraining: View {
 
     private func record(_ row: SetEntry, _ item: Exercise, _ i: Int) {
         guard phone.update({ try $0.draft?.record(row, for: item, at: i) }), let draft else { return }
-        editing = false
-        timing = .init()
+        pendingEntry = nil
         let block = draft.workout.blocks.first { $0.items.contains { $0.id == item.id } }
         let partner = block?.partner(of: item, at: i, in: draft.live)
         let next = draft.workout.following(item, at: i, in: draft.live).next
@@ -913,22 +996,36 @@ private struct PhoneTraining: View {
     }
 
     private func intervals(_ item: Exercise) -> some View {
-        TimelineView(.periodic(from: .now, by: 1)) { clock in
-            let work = item.work ?? 0
-            let cycle = max(1, work + item.rest)
-            let total = (item.rounds ?? 1) * cycle
-            let elapsed = total - Int(ceil(timing.remaining(for: item, now: clock.date)))
-            let resting = elapsed % cycle >= work
-            HStack {
-                if elapsed < total {
-                    Text("Round \(elapsed / cycle + 1) · \(resting ? "Rest" : "Work") \((resting ? cycle : work) - elapsed % cycle)s")
-                        .monospacedDigit()
-                    Spacer()
-                    Button(timing.intervalEnd == nil ? "Start" : "Pause") { timing.toggle(item) }.frame(minHeight: 44)
-                } else {
-                    Text("Intervals complete")
+        TimelineView(.periodic(from: .now, by: 1)) { tick in
+            let timing = draft?.intervals?[item.id] ?? WorkoutTiming()
+            let clock = timing.clock(for: item, now: tick.date)
+            VStack(alignment: .leading, spacing: 8) {
+                TrainingLine {
+                    if clock.phase == .finished {
+                        Text("Intervals complete")
+                    } else {
+                        Text("Round \(clock.round) · \(clock.phase.rawValue) \(clock.seconds)s")
+                            .monospacedDigit()
+                    }
+                } trailing: {
+                    HStack(spacing: 14) {
+                        if let action = clock.action {
+                            Button { phone.update { $0.draft?.toggleInterval(item) } } label: {
+                                Text(action).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                            }
+                        }
+                        Button {
+                            if phone.update({ $0.draft?.resetInterval(item) }) { selection = item }
+                        } label: {
+                            Text("Reset").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                    }
                 }
-                Button("Reset") { timing = .init() }.frame(minHeight: 44)
+                if let other = draft?.currentInterval, other.id != item.id,
+                   let end = draft?.intervals?[other.id]?.intervalEnd, end > tick.date {
+                    Text("Starting this timer pauses \(other.displayName).")
+                        .font(.footnote).foregroundStyle(Color.muted)
+                }
             }.trainingCard()
         }
     }
@@ -1009,7 +1106,7 @@ private struct PairScreen: View {
                 DisclosureGroup("Where do I get a code?") {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("**Your existing log**\nOn a paired device, open Setup → Paired devices → Get pairing code.")
-                        Text("**Your first device**\nAsk the server owner for a code for your log. If you host Lock In on your Mac, open Pair Lock In.command.")
+                        Text("**Your first device**\nAsk the server owner for a code for your log. If you host Lock In, run `node --env-file=.env src/pairing.js` in the app folder on your server.")
                         Text("**Joining a friend’s server**\nAsk them to choose Invite someone else in Paired devices. Their device code would open their own history.")
                     }.font(.subheadline).padding(.top, 8)
                 }
@@ -1037,8 +1134,12 @@ private struct PairScreen: View {
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(focused ? Color.lime : .rule))
                         .accessibilityLabel("Eight-digit pairing code").privacySensitive()
                         .onChange(of: code) { _, value in
-                            let digits = value.filter { !$0.isWhitespace && $0 != "-" }
-                            code = digits.count <= 8 && digits.allSatisfy { $0.isASCII && $0.isNumber } ? digits : ""
+                            let digits = PairInvite.typedDigits(value)
+                            if digits != value { code = digits }
+                            if !digits.isEmpty { cameraIssue = nil }
+                            // The floating iPad keypad can cover Pair device.
+                            // Reveal the button and leave confirmation to the user.
+                            if digits.count == 8 { focused = false }
                         }
                     Text("Device name").kicker()
                     TextField("Device name", text: $name).padding(14)
@@ -1069,11 +1170,15 @@ private struct PairScreen: View {
             NavigationStack {
                 InviteScanner { value in
                     scanning = false
-                    if let value, let digits = PairInvite.code(in: value) {
-                        code = digits
-                    } else {
-                        cameraIssue = value == nil ? "Camera unavailable. Enter your code below." :
-                            "That QR code isn’t a Lock In invite. Check the invite or enter the eight digits."
+                    guard let value else {
+                        cameraIssue = "Camera unavailable. Enter your code below."
+                        return
+                    }
+                    // Cancel keeps a typed code. A completed scan replaces it,
+                    // including when the new invitation cannot be used.
+                    code = PairInvite.code(in: value) ?? ""
+                    if code.isEmpty {
+                        cameraIssue = "That QR code isn’t a Lock In invite. Check the invite or enter the eight digits."
                     }
                 }
                 .navigationTitle("Scan a Lock In invite").navigationBarTitleDisplayMode(.inline)

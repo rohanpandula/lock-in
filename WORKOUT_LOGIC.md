@@ -96,27 +96,27 @@ Each exercise has exactly one mode, always the same one. Burnout and Drop set ap
 
 | | 20 min | 45 min | 60 min |
 |---|---|---|---|
-| Main lifts | 2, done as a superset | 4 | 4 |
+| Main lifts | 2, paired when the setup allows | 4 | 4 |
 | Sets per main lift | 3 | 3 | 4 on two of them, 3 on the other two |
 | Accessory exercises | 0 | 2 | 4 |
 | Sets per accessory | n/a | 2 | 2 |
 | Rest, main lifts | 1:30 after each superset pair | 2:00 | 2:00 |
-| Accessories | n/a | supersetted in pairs, 0:45 after each pair | same |
+| Accessory rest | n/a | Usually 45 seconds after each pair or single set | Same |
 | Cardio finisher | none | none | none |
 | Reverse crunch | 2 sets | 3 sets | 3 sets |
 | Total hard sets (excl. abs) | 6 | 16 | 22 |
 
-At 60 minutes the 4th set goes to the most overdue leg lift and the most overdue upper-body lift. So a longer session buys **volume**: 6 more hard sets than a 45.
+The table shows a full working session with all movement patterns available. At 60 minutes, the most overdue leg lift and the most overdue upper-body lift each get a fourth set. If every main lift is resting, the planner uses the remaining accessories and core work.
 
-**Warm-up:** before the first lift of the session only: 50% x 8, then 75% x 3 (20-minute sessions: one set at 60% x 6). Later lifts get none.
+**Warm-up** applies to the first main lift. The 20-minute plan uses 60% × 6. Longer plans use 50% × 8 and then 75% × 3.
 
-**20-minute superset:** the two lifts are always from different families (leg + upper, or push + pull, never two leg lifts) and never need two different bench settings.
+**Supersets** keep one bench setting for both exercises. The 20-minute plan aims to cover two families. A swap that makes the two setups incompatible separates the lifts into individual blocks. The same bench rule applies to accessory pairs.
 
-**Accessory supersets:** two isolation moves are paired only if they do not need two different bench settings.
+**Time estimates** include warm-up, working sets and recovery between sets. The last lift goes straight to review. Bodyweight circuits allow 54 seconds per exercise and one minute of rest between rounds. They end after the final rep. Aero rounds include their scheduled recovery. If a replacement takes a plan over budget, the planner can shorten accessory rests to 30 seconds and explains this in the plan.
 
 ## 5. Choosing which muscles to train today
 
-1. For each of the six patterns, compute **days since it was last trained** from the log. A pattern counts as trained on a date if any of its variants was logged that day. Other Tonal workouts (coach-led classes) count too, mapped by Tonal's muscle labels. Never trained counts as 14 days; staleness is capped at 14.
+1. For each of the six patterns, compute **days since it was last trained** from the log. A pattern counts as trained on a date if any of its variants was logged that day. Bodyweight exercises count toward the corresponding patterns even when you switch back to weights. They never set a weight target. Other Tonal workouts (coach-led classes) count too, mapped by Tonal's muscle labels. Never trained counts as 14 days; staleness is capped at 14.
 2. A pattern trained **today or yesterday** is "resting". Resting patterns go to the back of the line.
 3. Sort patterns: rested before resting, then most days since trained, then a fixed tie-break order (hamstrings, quads, chest, lats, upper back, shoulders).
 4. Pick main-lift patterns:
@@ -161,7 +161,7 @@ With the defaults, hamstrings alternate Neutral Grip Deadlift and Barbell Glute 
 1. **Leg lifts first, always:** the squat pattern, then the hip pattern (deadlift / glute bridge). This overrides bench efficiency.
 2. Upper-body main lifts that need no bench.
 3. Upper-body main lifts on the bench, one setting at a time.
-4. **All isolation work after every main lift**, in superset pairs, starting with whatever setting the bench is already in.
+4. **Isolation work after the main lifts**, paired where possible, starting with the current bench setting.
 5. Reverse crunches.
 
 Simulated over five weeks of 60-minute sessions this averages under two bench setups per session, never more than three.
@@ -171,27 +171,27 @@ Simulated over five weeks of 60-minute sessions this averages under two bench se
 A "fatigue signal" is any one of:
 
 - 4 or more sessions in the previous 7 days
-- reps missed (below the bottom of the rep range) on 2 or more lifts in the last non-easy lifting session
+- reps below the bottom of the range on at least two lifts in the latest lifting session of the previous seven days, if it was a working day. Completing an easy lift clears this short-term flag. Cardio does not replace a lifting session.
 - Current Oura readiness or sleep score below 70, or Oura sleep duration under six hours
 - A drop from the personal Oura median of at least 10 points in either score or at least one hour in sleep duration
 - Only when all three Oura metrics are unavailable, a Withings sleep score below 70 or total sleep under six hours
 
 Use the latest valid reading per Oura data date in the preceding 28 calendar days. Each median needs seven nights and a reading within the last three nights. Today never contributes to its own median.
 
-A sleep flag normally suggests 20 minutes. If the only flag is readiness of 60–69, the estimate can suggest 45 minutes at easy effort when readiness is at least five points above its median, sleep score is at least 70 and sleep duration reaches both seven hours and the personal median. You can change the duration or effort.
+A sleep flag normally suggests 20 minutes. When the only flag is readiness of 60–69, a stronger night can restore your preferred duration at easy effort. Readiness needs to be at least five points above your median, sleep score at least 70 and sleep duration at least seven hours and at least your median. Today and Body use the same suggested duration. The default without a saved preference is 45 minutes on days without a time reduction. You can change the duration or effort. Without a duration override, the read-only plan and recovery endpoints use the same saved time and shared signals. They exclude private Apple Health zone totals.
 
 ### Training load and weekly review
 
 The following planning rules apply to recorded sets and available daily zone totals. They are heuristics for a training suggestion. They have no diagnostic meaning.
 
-- Compare the last seven days of weight × reps with the previous seven. A rise of at least 30% counts as one signal when each period has at least two days with measured sets.
+- Compare the last seven days of weight × reps with the previous seven. Aero interval counts and resistance levels stay in the original log and do not add pounds to lifting volume. A rise of at least 30% counts as one signal when each period has at least two days with measured sets.
 - Count at least 25 minutes in heart rate zones 4 and 5 across today and yesterday as one signal. Missing zone data contributes nothing.
 - Count at least three weighted sets for the same muscle group on each of two consecutive days within the last three days as one signal.
 - Two signals suggest a shorter session. One can also qualify when Oura HRV on both last night and the night before falls at least 20% below its usable median. A single HRV reading never changes the plan.
 
 The default budget on a flagged day is 20 minutes. Easy Aero reduces the resistance ranges by two levels, with a minimum of one, and drops one core set per exercise. The interval clock stays the same. Manual effort and duration choices take precedence.
 
-The weekly review compares the Monday–Sunday period ending on the latest Sunday to the week before. Strength comparisons require the same exercise, variation, mode and reps on regular or push days. The review reports up to three largest increases. Weekly Oura changes require at least three recorded nights for that metric in both weeks. Each server calculation uses the server time zone. The iPhone can add local wording without changing these rules.
+The weekly review compares the Monday–Sunday period ending on the latest Sunday to the week before. Strength comparisons require the same exercise, variation, mode and reps on regular or push days. The review reports the three largest increases when available. If the weeks share no comparable sets, it explains why a comparison is unavailable. Weekly Oura changes require at least three recorded nights for that metric in both weeks. A steady average reads “unchanged.” Measured time and the planned duration of untimed sessions appear separately. Each server calculation uses the server time zone. The iPhone can add local wording without changing these rules.
 
 ### Lifting effort
 
@@ -199,7 +199,7 @@ The weekly review compares the Monday–Sunday period ending on the latest Sunda
 |---|---|---|
 | 20 min | Working day | Easy day |
 | 45 min | Working day (Push day if Oura readiness is 85+) | Easy day |
-| 60 min | Push day | Working day |
+| 60 min | Push day | Working day, or Easy day when improved sleep restores the longer suggestion |
 
 - **Working day:** working weights, every set ends with **1 to 2 reps in reserve**.
 - **Push day:** same, plus the **last set of each upper-body main lift** is taken to as many clean reps as possible. Squats, deadlifts and other lower-body lifts are never taken to AMRAP; they stay at 1 to 2 in reserve.
@@ -211,18 +211,22 @@ The user can override the effort level with one tap. Easy-day sets are excluded 
 
 ## 10. Progression (weight selection)
 
-Double progression, evaluated per exercise from its last non-easy session. For an exercise with rep range lo-hi:
+**Last time** shows your most recent sets for the same exercise and variation, including easy days and bodyweight reps. Lock In calculates weight targets from your last weighted working session. Today and the lift export use the same set target. Changing the length or choosing Easy for the next workout leaves that target alone. When a Tonal activity has a Lock In template title, the budget in that title identifies the planned session. History still shows the time spent training.
+
+The usual threshold is three working sets, including on four-set main lifts. Two sets qualify for accessory lifts, Pallof presses and reverse crunches on a 20-minute lift plan. Aero reverse crunches use three. The table uses `lo` and `hi` for the lower and upper ends of the rep range.
 
 | Last time | Next time |
 |---|---|
-| Three or more sets done and every set reached `hi` | Weight up one step (below) |
-| All sets at or above `lo`, not all at `hi` | Same weight, add reps |
+| Enough sets and every set reached `hi` at the same working weight | Weight up one step (below) |
+| All sets reached `lo`, with fewer qualifying sets, mixed weights or reps below `hi` | Keep the working weight and build toward the target |
 | Any set below `lo` (a fail), first time | Same weight, try again |
 | A fail in each of the last two sessions, at the same or rising weight | Weight down 10% |
-| More than 28 days since this exercise was last done | Weight down 5% |
+| More than 28 days since the last working sets for this exercise | Weight down 5% |
 | Never done | User picks a weight they could do for `hi + 2` reps |
 
-Step sizes:
+Reductions round to whole pounds. If that would leave the load unchanged or raise it, the target stays at the current weight and is labeled as a hold. Warm-up targets never exceed the working weight. Increases stop at the log’s 1,000 lb input limit.
+
+Step sizes
 
 | Step class | Increase |
 |---|---|
@@ -256,6 +260,8 @@ Aero day content (resistance levels are out of 10):
 
 Aero uses fixed levels and rounds on dedicated interval days.
 
+On iPhone, opening an interval leaves it ready until you press Start. Viewing another exercise keeps the current countdown running. Starting a second interval pauses the first one at its remaining time. Each block has its own timer, including repeated Aero Pull blocks. If you log a rep-based set that starts rest, the active interval pauses. Resume continues that interval and ends the rest period.
+
 ### Swaps, dislikes and injuries
 
 Any exercise can be swapped for another in the same group, with a reason:
@@ -263,7 +269,7 @@ Any exercise can be swapped for another in the same group, with a reason:
 - **Don't like it:** counted. After 3 in 90 days the app offers to mark it "skip" and make the usual replacement the "go-to".
 - **Pain or injury:** the exercise is excluded for 14 days, then returns automatically. After 2 in 90 days the app offers to mark it "skip".
 
-Swaps cannot cross groups, so a muscle group cannot be swapped away.
+Choose a replacement in the same group. The planner keeps the other exercises and their set counts. It can rearrange pairs to keep the bench setup practical. Completed sets stay with the original lift. Uncheck them first if you need to replace it.
 
 ## 12. Where this stands after the first outside review
 

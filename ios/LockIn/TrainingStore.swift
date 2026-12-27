@@ -5,7 +5,28 @@ import UIKit
 import BackgroundTasks
 #endif
 
-// Only unsent sets and their plan need a local copy. The server owns history.
+private struct SaveConfirmation<Result: Decodable>: Decodable {
+    let saved: Bool
+    let result: Result?
+}
+
+extension LockAPI {
+    // After a connection change the write can be on the server even if its
+    // response never arrived. Check that specific save without replaying it.
+    func confirmedSave<Body: Encodable, Result: Decodable>(_ path: String, _ body: Body,
+                                                           kind: String, id: UUID) async throws -> Result {
+        do { return try await post(path, body) }
+        catch {
+            if let status = (error as? LockAPIError)?.status, (1..<500).contains(status) { throw error }
+            try Task.checkCancellation()
+            let confirmation: SaveConfirmation<Result>? = try? await get("/api/receipt?kind=\(kind)&requestId=\(id.uuidString)")
+            if let confirmation, confirmation.saved, let result = confirmation.result { return result }
+            throw error
+        }
+    }
+}
+
+// Only an unsent draft and its plan need a local copy. The server owns history.
 struct DraftBackup: Codable {
     var live: LiveWorkout
     var workout: Workout
@@ -31,11 +52,15 @@ struct DraftBackup: Codable {
         var url = file
         try url.setResourceValues(flags)
     }
-    static func clear(_ scope: UUID? = nil) { try? FileManager.default.removeItem(at: location(scope)) }
+    static func remove(_ scope: UUID?) throws {
+        do { try FileManager.default.removeItem(at: location(scope)) }
+        catch CocoaError.fileNoSuchFile { return }
+    }
+    static func clear(_ scope: UUID? = nil) { try? remove(scope) }
     static func load(_ scope: UUID? = nil) throws -> Self? {
-        let location = Self.location(scope)
-        if !FileManager.default.fileExists(atPath: location.path) { return nil }
-        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: location))
+        // A protected file can be present even when a metadata check fails.
+        do { return try JSONDecoder().decode(Self.self, from: Data(contentsOf: location(scope))) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
     }
 }
 
@@ -49,13 +74,16 @@ struct DraftBackup: Codable {
     @Published var workoutStartedAt: Date?
     var tracking: Bool { workoutStartedAt != nil }
     @Published var displayingActivity = false
+    // A second tap may arrive from the countdown that preceded a rest extension.
+    var extendedRest: (before: String, after: String)?
     @Published var timing = WorkoutTiming() {
         didSet {
-            #if os(iOS)
             if oldValue.restEnd != timing.restEnd {
+                extendedRest = nil
+                #if os(iOS)
                 Task { await RestAlerts.shared.setDeadline(timing.restEnd) }
+                #endif
             }
-            #endif
         }
     }
     @Published var activityMessage: String?
@@ -68,12 +96,16 @@ struct DraftBackup: Codable {
     @Published var busy = false
     @Published var offline = false
     @Published var loadFailed = false
+    @Published private(set) var draftUnavailable = false
+    private var checkedDraft = false
     @Published var conflict = false
     @Published var dirty = false
     @Published var saving = false
     @Published var warning: String?
     @Published var result: WorkoutResult?
     @Published var editing = false
+    @Published var sessionPresented = false
+    private var unconfirmedLog: (entry: LogEntry, id: UUID)?
     private var editID = 0
     private var reading = false
     private var heartbeat: Task<Void, Never>?
@@ -110,8 +142,9 @@ struct DraftBackup: Codable {
     var canReviewTonal: Bool {
         tonalConfigured && workout?.isBodyweight == false && !hasPhoneWorkout && idleHandoff == nil
     }
-    var hasPendingEdits: Bool { dirty || saving || conflict }
+    var hasPendingEdits: Bool { dirty || saving || conflict || draftUnavailable }
     var syncText: String {
+        if draftUnavailable { return "Draft unavailable" }
         if conflict { return "Review edits" }
         if offline { return dirty ? "Unsynced" : "Offline" }
         if saving || dirty { return "Saving…" }
@@ -148,7 +181,11 @@ struct DraftBackup: Codable {
         #endif
         api.clearSession()
         sessionID = UUID()
+        unconfirmedLog = nil
+        sessionPresented = false
         paired = false
+        checkedDraft = false
+        draftUnavailable = false
         loadFailed = false
         offline = false
         workout = nil
@@ -180,6 +217,7 @@ struct DraftBackup: Codable {
         heartbeat?.cancel()
         heartbeat = nil
         #if os(iOS)
+        if active { WatchBridge.shared.start() }
         // An intent can start the process while Keychain is locked. Retry on
         // unlock before presenting a new pairing flow or ending an activity.
         if active && !paired && UIApplication.shared.isProtectedDataAvailable {
@@ -212,28 +250,38 @@ struct DraftBackup: Codable {
         }
     }
 
-    func activate() async {
-        guard paired else { return }
-        api.preferLAN()
-        if live == nil {
-            do {
-                if let pending = try DraftBackup.load(api.draftScope) {
-                    live = pending.live
-                    workout = pending.workout
-                    restoreTracking()
-                    dirty = true
-                }
-            } catch {
-                loadFailed = true
-                warning = "Couldn’t open your saved draft. Unlock your phone and retry."
-                return
+    // Every entry point must account for unsynced work before loading a
+    // clean plan. A failed read never gives a subsequent poll permission
+    // to replace the file. Foreground activation and Try again retry it.
+    private func checkDraft(retry: Bool = false) -> Bool {
+        if checkedDraft { return true }
+        guard !draftUnavailable || retry else { return false }
+        do {
+            if let pending = try DraftBackup.load(api.draftScope) {
+                live = pending.live
+                workout = pending.workout
+                restoreTracking()
+                dirty = true
+            } else if draftUnavailable {
+                return false
             }
+            checkedDraft = true
+            draftUnavailable = false
+            return true
+        } catch {
+            draftUnavailable = true
+            return false
         }
+    }
+
+    func activate() async {
+        guard paired, checkDraft(retry: true) else { return }
+        api.preferLAN()
         await poll(force: true)
     }
 
     func poll(force: Bool = false) async {
-        guard paired, !busy, !reading, !saving, !conflict, !editing || force else { return }
+        guard paired, !busy, !reading, !saving, !conflict, !editing || force, checkDraft() else { return }
         if dirty { await save() }
         guard paired, !hasPendingEdits else { return }
         if force || dashboard == nil || workout == nil { await refresh(); return }
@@ -254,7 +302,7 @@ struct DraftBackup: Codable {
     }
 
     func refresh() async {
-        guard paired, !hasPendingEdits else { return }
+        guard paired, checkDraft(), !hasPendingEdits else { return }
         let version = editID, id = sessionID
         do {
             let state: Dashboard = try await api.get("/api/state")
@@ -262,10 +310,20 @@ struct DraftBackup: Codable {
             let next: Workout = try await api.get("/api/session?\(query)")
             guard id == sessionID, version == editID, !hasPendingEdits,
                   state.live.revision >= (live?.revision ?? 0) else { return }
+            // A keyboard or finish prompt may have opened while the two requests were in flight.
+            guard !editing || live == nil else { return }
             let oldKey = sessionKey
+            let previous = live
             let reset = live?.plan != nil && state.live.plan == nil
             let loggedElsewhere = state.live.plan == nil && state.week.done > (dashboard?.week.done ?? state.week.done)
             loadFailed = false
+            // A receipt may outlive a dropped next-plan read. Retire it only
+            // when this week's identified sessions prove it is no longer there.
+            if let result, let id = result.id,
+               result.day >= state.week.start, result.day <= state.today,
+               state.week.sessions.allSatisfy({ $0.id != nil && $0.id != id }) {
+                self.result = nil
+            }
             dashboard = state
             live = state.live
             lastUpdate = state.live.update
@@ -283,29 +341,67 @@ struct DraftBackup: Codable {
             } else if !next.blocks[activeBlock].items.indices.contains(activeMovement) {
                 activeMovement = 0
             }
+            if tracking, let previous, previous.revision < state.live.revision {
+                followSharedProgress(from: previous, to: state.live, in: next)
+            }
             offline = false
             changeID += 1
         } catch {
             guard !Task.isCancelled else { return }
             if (error as? LockAPIError)?.status == 401 { report(error); return }
             if dashboard == nil || workout == nil {
-                if !loadFailed && (error as? LockAPIError)?.status != 0 { report(error) }
+                // A receipt already confirms the save. Its next-plan section
+                // handles a failed read without presenting a save error.
+                if result == nil && !loadFailed && (error as? LockAPIError)?.status != 0 { report(error) }
                 loadFailed = true
             }
             offline = true
         }
     }
 
+    // A check on another screen can retire the current target. Use the same
+    // sequence as a local tap. There is no remote start time for a new timer.
+    private func followSharedProgress(from previous: LiveWorkout, to current: LiveWorkout, in plan: Workout) {
+        if let suspended = timing.suspended {
+            for id in suspended.keys where !plan.exercises.contains(where: {
+                $0.id == id && current.rows(for: $0).contains { !$0.done }
+            }) { timing.resetInterval(id) }
+        }
+        if let timed = timing.itemID,
+           !plan.exercises.contains(where: { $0.id == timed && current.rows(for: $0).contains { !$0.done } }) {
+            timing.stopClock()
+        } else if timing.restEnd != nil && previous.checked != current.checked {
+            timing.stopClock()
+        }
+        guard plan.blocks.indices.contains(activeBlock),
+              plan.blocks[activeBlock].items.indices.contains(activeMovement) else { return }
+        let item = plan.blocks[activeBlock].items[activeMovement]
+        let rows = current.rows(for: item)
+        guard let index = previous.rows(for: item).firstIndex(where: { !$0.done }),
+              rows.indices.contains(index), rows[index].done else { return }
+        if let next = plan.following(item, at: index, in: current).next {
+            focusMovement(next)
+        }
+    }
+
     func edit(_ row: SetEntry, in item: Exercise, at index: Int) {
         guard !busy, !conflict, var next = live, let workout else { return }
         let entries = next.rows(for: item)
-        guard entries.indices.contains(index) else { return }
+        guard entries.indices.contains(index), workout.exercises.contains(where: { $0.id == item.id }) else { return }
+        var row = row
+        if row.done && item.aero != true {
+            let validReps = Int(row.r ?? "").map { (1...500).contains($0) } == true
+            let validWeight = row.w?.isEmpty != false || Double(row.w ?? "").map { (0...1000).contains($0) } == true
+            if !validReps || !validWeight { row.done = false }
+        }
+        guard row != entries[index] else { return }
         focusMovement(item)
         next.plan = workout.plan
         next.set(row, for: item, at: index)
         live = next
         if row.done != entries[index].done {
-            timing = .init()
+            timing.suspend()
+            timing.resetInterval(item.id)
             if row.done {
                 let step = workout.following(item, at: index, in: next)
                 if let upcoming = step.next {
@@ -314,6 +410,20 @@ struct DraftBackup: Codable {
                 }
             }
         }
+        draftChanged()
+    }
+
+    func editNotes(_ value: String) {
+        guard !busy, !conflict, var next = live, let workout else { return }
+        let text = String(value.prefix(2000))
+        guard (next.notes ?? "") != text else { return }
+        next.plan = workout.plan
+        next.notes = text
+        live = next
+        draftChanged()
+    }
+
+    private func draftChanged() {
         editID += 1
         dirty = true
         cacheDraft()
@@ -363,9 +473,15 @@ struct DraftBackup: Codable {
     }
 
     func discardDraft() async {
-        guard !saving, !busy else { return }
+        guard paired, !saving, !busy, conflict || draftUnavailable || dirty else { return }
+        do { try DraftBackup.remove(api.draftScope) }
+        catch {
+            warning = "Couldn’t remove the local draft. Unlock this device and try again."
+            return
+        }
         finishTracking()
-        DraftBackup.clear(api.draftScope)
+        checkedDraft = true
+        draftUnavailable = false
         dirty = false
         conflict = false
         workout = nil
@@ -386,10 +502,14 @@ struct DraftBackup: Codable {
         return true
     }
 
-    func change(to plan: Plan) async {
+    func change(to plan: Plan, reviewed: LiveWorkout? = nil) async {
         guard await begin() else { return }
         defer { busy = false }
         guard var next = live else { return }
+        if let reviewed, !next.matches(reviewed) {
+            warning = "This workout changed on another device. Review the newer entries before replacing it."
+            return
+        }
         do {
             // Keep an explicit easy-day override. Otherwise let the server choose
             // the effort for the new time budget from the same recovery inputs.
@@ -398,6 +518,7 @@ struct DraftBackup: Codable {
             let updated: Workout = try await api.get("/api/session?\(query)")
             next.plan = updated.plan
             next.draft = [:]
+            next.notes = ""
             let saved: LiveWorkout = try await api.post("/api/live", next)
             finishTracking()
             workout = updated
@@ -413,6 +534,7 @@ struct DraftBackup: Codable {
             let kind, effort, day: String
             let minutes, revision: Int
             let reviewed: [String:String]
+            let requestId: UUID
         }
         struct Receipt: Decodable {
             let title: String
@@ -425,10 +547,10 @@ struct DraftBackup: Codable {
         busy = true
         editID += 1 // Ignore any outstanding reads from before the approval.
         defer { busy = false }
-        let id = sessionID
+        let id = sessionID, attempt = UUID()
         do {
             let body = Push(kind: plan.kind, effort: plan.effort, day: day, minutes: plan.minutes,
-                            revision: revision, reviewed: reviewed)
+                            revision: revision, reviewed: reviewed, requestId: attempt)
             let receipt: Receipt = try await api.post("/api/tonal/push", body)
             guard id == sessionID else { throw CancellationError() }
             // Keep the receipt visible even if connectivity drops during refresh.
@@ -438,11 +560,16 @@ struct DraftBackup: Codable {
             return receipt.title
         } catch {
             guard id == sessionID else { throw CancellationError() }
-            if (error as? LockAPIError)?.status == 401 { report(error) }
+            let status = (error as? LockAPIError)?.status ?? 0
+            if status == 401 { report(error) }
             else {
-                // A lost reply may follow a successful save. Never retry the send.
+                // Keep the rejection even if a different client saved a plan.
+                // A lost response is recoverable only for this exact request.
                 await refresh()
-                if let receipt = idleHandoff { return receipt.title }
+                if !(400..<500).contains(status), id == sessionID,
+                   let receipt = idleHandoff, receipt.requestId == attempt {
+                    return receipt.title
+                }
             }
             throw error
         }
@@ -475,6 +602,22 @@ struct DraftBackup: Codable {
         if offline { throw TrainingIssue("Reconnect to check for your results.") }
     }
 
+    func swap(from: String, to: String, reason: String, reviewed: LiveWorkout) async throws {
+        struct Replacement: Encodable {
+            let day: String
+            let revision: Int
+            let from, to, reason: String
+        }
+        guard await begin() else { throw TrainingIssue("Sync the workout and try again.") }
+        defer { busy = false }
+        guard let live, live.matches(reviewed), workout?.exercises.contains(where: { $0.key == from }) == true else {
+            throw TrainingIssue("This workout changed. Review the newer entries before swapping.")
+        }
+        let request = Replacement(day: live.day, revision: live.revision, from: from, to: to, reason: reason)
+        let _: Ack = try await api.post("/api/swap", request)
+        await refresh()
+    }
+
     func modify<T: Encodable>(_ path: String, _ body: T) async {
         guard await begin() else { return }
         defer { busy = false }
@@ -489,9 +632,13 @@ struct DraftBackup: Codable {
         defer { busy = false }
         guard let workout, let live else { return false }
         do {
-            let body = try LogEntry(workout: workout, live: live, notes: notes,
+            var body = try LogEntry(workout: workout, live: live, notes: notes,
                                     omitUnchecked: omitUnchecked && live.checked > 0)
-            let receipt: LogReceipt = try await api.post("/api/log", body)
+            let id = unconfirmedLog.flatMap { $0.entry == body ? $0.id : nil } ?? UUID()
+            unconfirmedLog = (body, id)
+            body.requestId = id
+            let receipt: LogReceipt = try await api.confirmedSave("/api/log", body, kind: "workout", id: id)
+            unconfirmedLog = nil
             result = WorkoutResult(title: workout.title, entry: body, receipt: receipt)
             finishTracking()
             self.live = nil
@@ -538,7 +685,7 @@ extension TrainingStore {
         guard paired, let state = dashboard, let workout else { return }
         let recovery = state.recovery
         let hint = recovery.level == "tired" ? "Easy day" : recovery.level == "steady" ? "Steady" : nil
-        let sent = idleHandoff.flatMap { $0.completion == nil ? $0 : nil }
+        let sent = idleHandoff.flatMap { $0.status == "sent" ? $0 : nil }
         let snapshot = WidgetSnapshot(updated: Date(), recovery: hint,
             readiness: recovery.readiness.map { Int($0.rounded()) },
             kind: workout.kind, minutes: sent?.minutes ?? workout.minutes,

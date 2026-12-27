@@ -10,7 +10,16 @@ private struct SetupState: Decodable {
     struct Tonal: Decodable { let configured: Bool; let status: Sync? }
     struct Bridge: Decodable { let configured: Bool; let viaSnapshot: Bool }
     struct Readings: Decodable { let at: Double; let errors: [String] }
-    struct Move: Decodable { let key, name, pref: String }
+    struct Move: Decodable {
+        let key, name, pref: String
+        var preferenceLabel: String {
+            switch pref {
+            case "favorite": "Go-to"
+            case "avoid": "Skip"
+            default: "Normal"
+            }
+        }
+    }
     struct Group: Decodable { let label: String; let moves: [Move] }
     struct Resting: Decodable { let key, name, until: String }
     let paired: Bool
@@ -46,7 +55,9 @@ struct SetupScreen: View {
                 TrainingProfileCard(settings: true)
                 if LocalLogScreen.hasLog {
                     Button { phoneLog = true } label: {
-                        SetupLink(title: "Open phone-only log", icon: "iphone").trainingCard()
+                        let onPad = UIDevice.current.userInterfaceIdiom == .pad
+                        SetupLink(title: onPad ? "Open iPad-only log" : "Open phone-only log",
+                                  icon: onPad ? "ipad" : "iphone").trainingCard()
                     }.buttonStyle(.plain)
                 }
                 IntegrationSettings()
@@ -409,17 +420,18 @@ private struct ExercisePreferences: View {
                             Text(group.label).font(.headline).foregroundStyle(Color.lime)
                             ForEach(group.moves, id: \.key) { move in
                                 HStack {
-                                    Text(move.name)
+                                    Text(move.name).accessibilityHidden(true)
                                     Spacer()
-                                    Picker(move.name, selection: Binding(
+                                    Picker("", selection: Binding(
                                         get: { move.pref }, set: { update(move.key, pref: $0) }
                                     )) {
                                         Text("Go-to").tag("favorite")
                                         Text("Normal").tag("normal")
                                         Text("Skip").tag("avoid")
                                     }
-                                    .labelsHidden().pickerStyle(.menu)
+                                    .labelsHidden().pickerStyle(.menu).controlSize(.large)
                                     .accessibilityLabel(move.name)
+                                    .accessibilityValue(move.preferenceLabel)
                                 }
                                 .frame(minHeight: 44)
                             }
@@ -463,6 +475,13 @@ private struct CustomMoves: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Create or edit moves in the Tonal app under Custom → Moves. Lock In checks your library before each send.")
                     .font(.subheadline).foregroundStyle(Color.muted)
+                if failed {
+                    if moves != nil {
+                        Label("Couldn’t refresh. Showing the last loaded library.", systemImage: "exclamationmark.triangle")
+                            .font(.subheadline).foregroundStyle(.orange)
+                    }
+                    Button("Retry") { Task { await load() } }.buttonStyle(.bordered)
+                }
                 if let moves {
                     if moves.isEmpty {
                         Text("Tonal returned no supported Custom Moves.").trainingCard()
@@ -472,9 +491,7 @@ private struct CustomMoves: View {
                                 .frame(maxWidth: .infinity, alignment: .leading).trainingCard()
                         }
                     }
-                } else if failed {
-                    Button("Retry") { Task { await load() } }.buttonStyle(.bordered)
-                } else {
+                } else if !failed {
                     ProgressView("Checking library…").frame(maxWidth: .infinity)
                 }
             }
@@ -574,7 +591,11 @@ struct TonalReview: View {
                         Label("Review needed", systemImage: "exclamationmark.triangle")
                             .font(.headline).foregroundStyle(.orange)
                         Text(errorMessage)
-                        Button("Check again") { Task { await load() } }.buttonStyle(.bordered)
+                        if store.idleHandoff != nil {
+                            Button("Back to Today") { dismiss() }.buttonStyle(LimeButton())
+                        } else {
+                            Button("Check again") { Task { await load() } }.buttonStyle(.bordered)
+                        }
                     } else if let review {
                         if sending || (store.canReviewTonal && review.matches(store.workout, store.live)) {
                             contents(review)
@@ -609,7 +630,7 @@ struct TonalReview: View {
         let preview = review.preview
         VStack(alignment: .leading, spacing: 6) {
             Text(workout.title).font(.title.bold())
-            Text(workout.planSummary).font(.subheadline.monospacedDigit()).foregroundStyle(Color.muted)
+            Text(workout.planSummary()).font(.subheadline.monospacedDigit()).foregroundStyle(Color.muted)
         }
         VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(workout.blocks.enumerated()), id: \.element.id) { index, block in
@@ -628,7 +649,7 @@ struct TonalReview: View {
             Text("Reconnect and sync your workout before saving.").foregroundStyle(.orange)
         } else {
             VStack(alignment: .leading, spacing: 7) {
-                Text("All \(preview.items.count) moves available").font(.headline).foregroundStyle(Color.lime)
+                Text("All \(workout.exercises.count) moves available").font(.headline).foregroundStyle(Color.lime)
                 Text("This saves “\(preview.title)” under Custom. Start on your trainer, where Tonal sets the resistance.")
                     .font(.subheadline).foregroundStyle(Color.muted)
             }
@@ -699,7 +720,10 @@ struct TonalReview: View {
                 if store.dashboard?.tonal.handoff != nil { dismiss() }
                 else { sent = title }
             } catch {
-                errorMessage = "\(error.localizedDescription) Check Custom on Tonal before trying again."
+                let status = (error as? LockAPIError)?.status ?? 0
+                let reason = (400..<500).contains(status) ? error.localizedDescription :
+                    "Save unconfirmed. Check Custom on Tonal before trying again."
+                errorMessage = store.idleHandoff == nil ? reason : reason + " Today shows a different save."
             }
         }
     }

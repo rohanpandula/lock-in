@@ -22,6 +22,11 @@ private let lime = Color(red: 0.799, green: 0.927, blue: 0.315)
 // Reconstruct interval phases from a single absolute deadline. No stream of
 // one-second WC messages, and no clock drift if the watch display sleeps.
 private extension WatchCue {
+    func canToggle(at now: Date) -> Bool {
+        guard isInterval, canComplete, pausedSeconds != 0 else { return false }
+        return intervalEnd.map { $0 > now } ?? true
+    }
+
     func phase(at now: Date) -> (label: String, seconds: Int)? {
         if let restEnd, restEnd > now { return ("Rest", Int(ceil(restEnd.timeIntervalSince(now)))) }
         guard isInterval, rounds > 0, work > 0 else { return nil }
@@ -32,7 +37,7 @@ private extension WatchCue {
         let elapsed = max(0, duration - Int(ceil(left)))
         let offset = elapsed % stride
         let stage = offset < work ? "Work" : "Rest"
-        let label = pausedSeconds != nil ? "Paused" : stage
+        let label = pausedSeconds != nil ? "Paused" : intervalEnd == nil ? "Ready" : stage
         return ("\(label) · \(elapsed / stride + 1)/\(rounds)", (offset < work ? work : stride) - offset)
     }
 
@@ -70,33 +75,38 @@ private struct WatchWorkout: View {
                     TimelineView(.periodic(from: .now, by: 1)) { timeline in
                         controls(cue, now: timeline.date)
                     }
-                    if let message = link.message {
+                    if let message = link.message, link.connectionNotice == nil {
                         Text(message).font(.caption2).foregroundStyle(.secondary)
                     }
-                    if !link.connected || !link.canAct && !link.busy {
-                        Text("Check your iPhone connection.").font(.caption2)
-                        refresh
-                    }
                     Divider()
+                    healthStatus
                     monitor(cue)
                 } else {
                     Image(systemName: "dumbbell.fill").font(.largeTitle).foregroundStyle(lime)
                     Text("Lock In").font(.title2.bold())
-                    Text("Open a workout in Lock In on your iPhone.").font(.footnote).foregroundStyle(.secondary)
+                    healthStatus
+                    Text(link.connectionNotice ?? "Open a workout in Lock In on your iPhone.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     refresh
                 }
-                if heart.saving { ProgressView("Saving to Health…") }
-                if let notice = heart.notice { Text(notice).font(.caption2).foregroundStyle(.secondary) }
             }
-            .confirmationDialog("Save this workout to Apple Health?", isPresented: $confirmHealthSave, titleVisibility: .visible) {
+            .onChange(of: heart.collecting) { _, collecting in
+                if !collecting { confirmHealthSave = false }
+            }
+            .confirmationDialog("Save to Health?", isPresented: $confirmHealthSave, titleVisibility: .visible) {
                 Button("Save when finished") { heart.optInToSaving() }
                 Button("Keep live only", role: .cancel) {}
             } message: {
-                Text("Choose this only if Tonal and other apps won’t save this workout. Saving it twice creates duplicates in Health. Zones depend on Health data.")
+                Text("Skip this if Tonal or another app saves the workout.")
             }
             .multilineTextAlignment(.center)
             .padding(.horizontal, 3)
         }
+    }
+
+    @ViewBuilder private var healthStatus: some View {
+        if heart.saving { ProgressView("Saving to Health…") }
+        if let notice = heart.notice { Text(notice).font(.caption2).foregroundStyle(.secondary) }
     }
 
     private var refresh: some View {
@@ -124,7 +134,7 @@ private struct WatchWorkout: View {
             ProgressView(value: Double(cue.completed), total: Double(max(1, cue.total)))
                 .progressViewStyle(.linear).tint(lime)
             Text(cue.exercise).font(.headline).minimumScaleFactor(0.82).lineLimit(2)
-            if !cue.isInterval, let set = cue.nextSet {
+            if link.connectionNotice == nil, !cue.isInterval, let set = cue.nextSet {
                 Text("Set \(set)/\(cue.sets) · \(cue.repRange) reps")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -144,13 +154,18 @@ private struct WatchWorkout: View {
                     }
                 }.foregroundStyle(lime).minimumScaleFactor(0.82)
             }
-            if resting {
+            if let notice = link.connectionNotice {
+                Text(notice).font(.caption2)
+                refresh
+            } else if cue.token.isEmpty {
+                Text("Review in Lock In on iPhone.").font(.footnote)
+            } else if resting {
                 HStack(spacing: 6) {
                     Button("Skip") { link.send(.skipRest) }.tint(lime).accessibilityLabel("End rest")
                     Button("+15s") { link.send(.extendRest) }.accessibilityLabel("Add 15 seconds")
                 }
             } else {
-                if cue.isInterval && cue.canComplete && (running || cue.intervalEnd == nil) {
+                if cue.canToggle(at: now) {
                     Button {
                         link.send(.toggleInterval)
                     } label: {
@@ -176,7 +191,7 @@ private struct WatchWorkout: View {
                     Text("Finish logging on iPhone.").font(.footnote)
                 }
             }
-        }.disabled(!link.canAct)
+        }.disabled(link.busy)
     }
 
     @ViewBuilder private func monitor(_ cue: WatchCue) -> some View {

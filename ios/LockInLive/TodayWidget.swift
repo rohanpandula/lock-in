@@ -89,16 +89,18 @@ private struct TodayCard: View {
             }
         }
         .foregroundStyle(foreground)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: family == .accessoryCircular ? .center : .leading)
         .monospacedDigit()
     }
 
     @ViewBuilder private func content(_ day: WidgetSnapshot) -> some View {
         switch family {
         case .accessoryInline:
-            let title = day.onTonal == true ? day.plan : day.training
-            Label(day.doneToday ? "Logged · \(day.weekSummary)" : "\(title) · \(day.minutes) min · \(day.recoveryLabel)",
+            let plan = day.onTonal == true ? "Ready on Tonal · \(day.minutes) min" :
+                "\(day.training) · \(day.minutes) min · \(day.recoveryLabel)"
+            Label(day.doneToday ? "Logged · \(day.weekSummary)" : plan,
                   systemImage: day.doneToday ? "checkmark.circle.fill" : day.symbol)
+                .lineLimit(1).minimumScaleFactor(0.82)
         case .accessoryCircular:
             ZStack {
                 AccessoryWidgetBackground()

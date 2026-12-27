@@ -73,11 +73,22 @@ struct Exercise: Codable, Identifiable {
     let warmup: [Warmup]?
     let alts: [Alternative]?
     let last: Previous?
+    let lastPerformed: Previous?
+    var previous: Previous? { lastPerformed ?? last }
     struct Suggestion: Codable { let weight: Double }
     struct Warmup: Codable { let pct, reps: Int; let weight: Double? }
     struct Alternative: Codable { let key, name: String; let bench: String? }
-    struct Previous: Codable { let sets: [PastSet] }
-    struct PastSet: Codable { let weight: Double; let reps: Int }
+    struct Previous: Codable {
+        let sets: [PastSet]
+        let easy: Bool?
+    }
+    struct PastSet: Codable {
+        let weight: Double?
+        let reps: Int
+        private var repetitions: String { reps == 1 ? "1 rep" : "\(reps) reps" }
+        var summary: String { weight.map { "\($0.weightText) × \(reps)" } ?? repetitions }
+        var spoken: String { weight.map { "\($0.weightText) pounds for \(reps)" } ?? repetitions }
+    }
     var displayName: String { customName ?? name }
     var rowCount: Int { max(1, sets ?? 1) }
     var repRange: String { (reps ?? []).map(String.init).joined(separator: "–") }
@@ -87,6 +98,114 @@ struct Exercise: Codable, Identifiable {
             return "\(rounds) × \(work)s · \(rest)s rest" + (level.map { " · level " + $0 } ?? "")
         }
         return "\(rowCount) × \(repRange)" + (perSide == true ? " per side" : "")
+    }
+}
+
+// Use absolute deadlines so that closing the phone, locking it or suspending the
+// app doesn't pause the clock. One exercise can have a running timer at a time.
+struct WorkoutTiming: Codable, Equatable {
+    var restEnd: Date?
+    var intervalEnd: Date?
+    var pausedSeconds: TimeInterval?
+    var itemID: String?
+    // Only one clock runs. Other blocks keep a remaining duration, keyed by
+    // exercise ID because a long plan can repeat the same movement.
+    var suspended: [String: TimeInterval]?
+
+    // Refresh on the deadline's second boundaries. On iOS 27 TimelineView
+    // holds the penultimate entry when its schedule runs out. Include one
+    // date beyond zero so that it publishes the deadline. A clock that's
+    // already finished or paused needs only the initial reading.
+    func countdownDates(from start: Date) -> some Sequence<Date> {
+        let end = restEnd ?? intervalEnd
+        return sequence(first: start) { date in
+            guard let end, start < end, date <= end else { return nil }
+            return end.addingTimeInterval(1 - ceil(end.timeIntervalSince(date)))
+        }
+    }
+
+    func pause(for id: String) -> TimeInterval? {
+        if itemID == id, let pausedSeconds { return pausedSeconds }
+        return suspended?[id]
+    }
+
+    mutating func stopClock() {
+        self = WorkoutTiming(suspended: suspended)
+    }
+
+    mutating func suspend(now: Date = .now) {
+        if let id = itemID, let left = pausedSeconds ?? intervalEnd?.timeIntervalSince(now) {
+            if suspended == nil { suspended = [:] }
+            suspended?[id] = max(0, left)
+        }
+        stopClock()
+    }
+
+    mutating func resetInterval(_ id: String) {
+        if itemID == id && restEnd == nil { stopClock() }
+        suspended?[id] = nil
+        if suspended?.isEmpty == true { suspended = nil }
+    }
+
+    mutating func rest(_ seconds: Int, for item: Exercise, now: Date = .now) {
+        suspend(now: now)
+        restEnd = now.addingTimeInterval(TimeInterval(seconds))
+        itemID = item.id
+    }
+
+    func remaining(for item: Exercise, now: Date) -> TimeInterval {
+        let duration = TimeInterval((item.rounds ?? 1) * ((item.work ?? 0) + item.rest))
+        let running = itemID == item.id ? intervalEnd?.timeIntervalSince(now) : nil
+        return min(duration, max(0, pause(for: item.id) ?? running ?? duration))
+    }
+
+    // Use the same phase and button label in the local log, paired editor
+    // and tabletop view. A full countdown alone cannot tell us it has started.
+    struct IntervalClock: Equatable {
+        enum Phase: String {
+            case ready = "Ready", work = "Work", rest = "Rest", paused = "Paused", finished = "Finished"
+        }
+        let round, seconds: Int
+        let phase: Phase
+
+        var action: String? {
+            switch phase {
+            case .ready: "Start"
+            case .work, .rest: "Pause"
+            case .paused: "Resume"
+            case .finished: nil
+            }
+        }
+    }
+
+    func clock(for item: Exercise, now: Date) -> IntervalClock {
+        let work = item.work ?? 0
+        let cycle = max(1, work + item.rest)
+        let rounds = item.rounds ?? 1
+        let left = Int(ceil(remaining(for: item, now: now)))
+        guard left > 0 else { return .init(round: rounds, seconds: 0, phase: .finished) }
+        let elapsed = max(0, rounds * cycle - left)
+        let offset = elapsed % cycle
+        let inWork = offset < work
+        let phase: IntervalClock.Phase
+        if pause(for: item.id) != nil { phase = .paused }
+        else if itemID != item.id || intervalEnd == nil { phase = .ready }
+        else { phase = inWork ? .work : .rest }
+        return .init(round: elapsed / cycle + 1, seconds: (inWork ? work : cycle) - offset, phase: phase)
+    }
+
+    mutating func toggle(_ item: Exercise, now: Date = .now) {
+        let left = remaining(for: item, now: now)
+        guard left > 0 else { return }
+        if intervalEnd != nil && itemID == item.id {
+            intervalEnd = nil
+            pausedSeconds = left
+        } else {
+            suspend(now: now)
+            resetInterval(item.id)
+            itemID = item.id
+            intervalEnd = now.addingTimeInterval(left)
+        }
     }
 }
 
@@ -128,11 +247,18 @@ struct LiveWorkout: Codable, Equatable {
     var plan: Plan?
     var draft: [String: DraftRows]
     var update: String?
+    var notes: String?
 
     var entries: [SetEntry] { draft.values.flatMap(\.entries) }
-    var started: Bool { entries.contains(where: \.started) }
+    var started: Bool { entries.contains(where: \.started) || notes?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
     var checked: Int { entries.filter(\.done).count }
     var uncheckedCount: Int { entries.filter { $0.started && !$0.done }.count }
+
+    // A restored draft can have more rows than the current prescription.
+    // Count the same editable sets on the phone, Watch and Live Activity.
+    func setCount(in workout: Workout) -> Int {
+        workout.exercises.reduce(0) { $0 + rows(for: $1).count }
+    }
 
     func rows(for item: Exercise) -> [SetEntry] {
         var rows = draft[item.id]?.entries ?? []
@@ -148,13 +274,14 @@ struct LiveWorkout: Codable, Equatable {
         draft[item.id] = item.aero == true ? .interval(row) : .lift(rows)
     }
     func matches(_ other: LiveWorkout) -> Bool {
-        day == other.day && plan == other.plan && draft == other.draft
+        day == other.day && plan == other.plan && draft == other.draft && (notes ?? "") == (other.notes ?? "")
     }
 }
 
 // The trainer records the session. A saved template alone never proves it ran.
 struct TonalHandoff: Decodable, Equatable {
     let key, status, title, workout: String
+    var requestId: UUID?
     let minutes: Int
     let sentAt: Double
     let autoSync: Bool
@@ -209,6 +336,8 @@ struct Dashboard: Decodable {
         let start, end: String
         let sunday: Bool
         let sessions, lifts, aero, minutes: Int
+        let plannedMinutes: Int?
+        let recordedSeconds: Double?
         let volumeLb, previousVolumeLb: Double
         let muscles: [String]
         let zoneMinutes: [Int]
@@ -216,14 +345,119 @@ struct Dashboard: Decodable {
         let readiness, sleepHours, hrv: Double?
         let highlights: [String]
         let next: String
+
+        var durationSummary: String {
+            guard sessions > 0 else { return "0 min" }
+            // Older servers combine plan budgets and recorded time in minutes.
+            guard let plannedMinutes, let recordedSeconds else {
+                return minutes > 0 ? "\(minutes) min estimated" : "Time unavailable"
+            }
+            var parts: [String] = []
+            if recordedSeconds > 0 {
+                let rounded = Int((recordedSeconds / 60).rounded())
+                parts.append((rounded > 0 ? "\(rounded)" : "<1") + " min recorded")
+            }
+            if plannedMinutes > 0 { parts.append("\(plannedMinutes) min planned") }
+            return parts.isEmpty ? "Time unavailable" : parts.joined(separator: "  ·  ")
+        }
     }
     struct Week: Decodable {
         let start: String
         let done: Int
         let sessions: [Day]
-        struct Day: Decodable { let date: String }
+        struct Day: Decodable {
+            let date: String
+            var id: Int?
+        }
     }
     struct Nudge: Decodable { let from, reason, text: String }
+}
+
+// Compare the rounded readings the user actually sees on Today and Body.
+enum RecoveryFormat {
+    case number(String), sleep
+
+    private func units(_ value: Double) -> Double {
+        switch self {
+        case .number: return (value * 10).rounded(.toNearestOrEven)
+        case .sleep: return (value * 60).rounded()
+        }
+    }
+
+    private func text(units: Double) -> String {
+        switch self {
+        case .number(let suffix):
+            return (units / 10).formatted(.number.precision(.fractionLength(0...1))) + suffix
+        case .sleep:
+            guard let minutes = Int(exactly: units) else { return "—" }
+            return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
+        }
+    }
+
+    func text(_ value: Double) -> String { text(units: units(value)) }
+
+    func comparison(_ value: Double, median: Double) -> String {
+        let difference = units(value) - units(median)
+        if difference == 0 { return "At median" }
+        return (difference < 0 ? "−" : "+") + text(units: abs(difference)) + " vs median"
+    }
+}
+
+// The model can prioritize a supported fact. Its generated prose is never
+// shown, even when an invented measurement is written out in words.
+struct RecapChoices: Equatable {
+    let lead: String
+    let options: [String]
+
+    init(week: Dashboard.Coach) {
+        let kind = week.aero == 0 ? "strength training" : week.lifts == 0 ? "Aero" : "both strength training and Aero"
+        let period = week.sunday ? "this week" : "last week"
+        lead = "You logged \(kind) \(period)."
+        var facts: [String] = []
+        if week.previousVolumeLb > 0, week.volumeLb > 0 {
+            let comparison = week.volumeLb > week.previousVolumeLb ? "higher than" :
+                week.volumeLb < week.previousVolumeLb ? "lower than" : "the same as"
+            let prior = week.sunday ? "last week" : "the week before"
+            facts.append("Recorded lifting volume was \(comparison) \(prior).")
+        }
+        if week.daysWithZones > 0, week.zoneMinutes.count == 5, week.zoneMinutes.suffix(2).contains(where: { $0 > 0 }) {
+            facts.append("Your shared workouts included time in the upper heart rate zones.")
+        }
+        if (week.recordedSeconds ?? 0) > 0, (week.plannedMinutes ?? 0) > 0 {
+            facts.append("Your log includes both timed and untimed workouts.")
+        }
+        if !week.muscles.isEmpty {
+            let groups = week.muscles.map { $0.lowercased() }.formatted(.list(type: .and))
+            facts.append("Your log includes work for \(groups).")
+        }
+        options = facts
+    }
+
+    init(workout: Workout, recovery: Dashboard.Recovery) {
+        let training = workout.kind == "AERO" ? "Aero" : workout.isBodyweight ? "bodyweight" : "strength"
+        let effort = workout.effort == "easy" ? "easy" : workout.effort == "push" ? "push" : "regular"
+        lead = "Today’s \(training) plan uses \(effort) effort."
+        var facts: [String] = []
+        if workout.effort != workout.autoEffort { facts.append("You changed the suggested effort.") }
+        if recovery.source == "oura" { facts.append("Today’s recovery estimate uses Oura readings.") }
+        if recovery.source == "withings" { facts.append("Today’s recovery estimate uses Withings readings.") }
+        if recovery.highLoad == true { facts.append("Your recent training load is flagged for review.") }
+        if workout.blocks.contains(where: \.isPair) { facts.append("Alternate the paired exercises before resting.") }
+        if workout.kind == "AERO" { facts.append("The Aero intervals alternate work and rest.") }
+        options = facts
+    }
+
+    private var labeled: [(id: String, text: String)] {
+        zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", options).map { (String($0), $1) }
+    }
+    var prompt: String {
+        ([lead] + labeled.map { "\($0.id). \($0.text)" }).joined(separator: "\n")
+    }
+    func summary(for output: String) -> String? {
+        let id = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let choice = labeled.first(where: { $0.id == id }) else { return nil }
+        return lead + " " + choice.text
+    }
 }
 
 struct TrainingIssue: LocalizedError {
@@ -232,11 +466,12 @@ struct TrainingIssue: LocalizedError {
     var errorDescription: String? { message }
 }
 
-struct LogEntry: Encodable {
+struct LogEntry: Encodable, Equatable {
+    var requestId: UUID?
     let day, kind, effort, notes: String
     let revision, minutes: Int
     let sets: [WorkingSet]
-    struct WorkingSet: Encodable {
+    struct WorkingSet: Encodable, Equatable {
         let key: String
         let weight: Double?
         let reps: Int
@@ -281,6 +516,7 @@ struct LogEntry: Encodable {
 }
 
 struct LogReceipt: Decodable {
+    var id: Int?
     struct Celebration: Decodable {
         let sets: Int
         let volume: Double
@@ -291,13 +527,16 @@ struct LogReceipt: Decodable {
 }
 
 struct WorkoutResult {
-    let title: String
+    let id: Int?
+    let day, title: String
     let sets, reps, rounds: Int
     let volume: Double
     let records: [String]
     let next: String?
 
     init(title: String, entry: LogEntry, receipt: LogReceipt) {
+        id = receipt.id
+        day = entry.day
         self.title = title
         let lifts = entry.sets.filter { $0.mode != "aero" }
         sets = lifts.count

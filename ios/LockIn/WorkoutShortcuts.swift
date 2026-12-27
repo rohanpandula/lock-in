@@ -3,29 +3,44 @@ import Foundation
 
 struct LogLiftIntent: AppIntent {
     static var title: LocalizedStringResource = "Log a set"
-    static var description = IntentDescription("Enter reps and pounds for the current movement. Review sets before finishing your session.")
+    static var description = IntentDescription("Enter reps for the current movement and pounds for weighted lifts. Review sets before finishing your session.")
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
     @Parameter(title: "Reps", requestValueDialog: "How many reps?") var reps: Int
-    @Parameter(title: "Pounds", requestValueDialog: "How many pounds?") var pounds: Double
+    @Parameter(title: "Pounds", requestValueDialog: "How many pounds?") var pounds: Double?
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Log \(\.$reps) reps at \(\.$pounds) pounds")
+        Summary("Log \(\.$reps) reps") { \.$pounds }
     }
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard (1...500).contains(reps), (0...1000).contains(pounds) else {
-            throw TrainingIssue("Use 1 to 500 reps and 0 to 1,000 pounds.")
-        }
+        guard (1...500).contains(reps) else { throw TrainingIssue("Use 1 to 500 reps.") }
         let store = TrainingStore.shared
         let (state, item) = try await store.activeCommandTarget()
         guard state.canComplete, !state.isInterval else { throw TrainingIssue("Choose an unfinished lift in Lock In.") }
-        let prompt: IntentDialog = "Check \(reps) reps at \(pounds.weightText) pounds for \(item.name)?"
-        if #available(iOS 18, *) { try await requestConfirmation(dialog: prompt) }
-        else { try await requestConfirmation(result: .result(dialog: prompt)) }
-        let message = try await store.performWorkoutAction("completeSet", token: state.token, reps: reps, pounds: pounds)
+        let weight: Double?
+        let prompt: IntentDialog
+        if store.workout?.isBodyweight == true {
+            guard pounds == nil || pounds == 0 else { throw TrainingIssue("This exercise uses bodyweight. Log just the reps.") }
+            weight = nil
+            prompt = "Check \(reps) reps for \(item.name)?"
+        } else {
+            let load: Double
+            if let pounds { load = pounds }
+            else { load = try await $pounds.requestValue("How many pounds?") }
+            guard load.isFinite, (0...1000).contains(load) else { throw TrainingIssue("Use 0 to 1,000 pounds.") }
+            weight = load
+            prompt = "Check \(reps) reps at \(load.weightText) pounds for \(item.name)?"
+        }
+        if #available(iOS 18, *) {
+            try await requestConfirmation(dialog: prompt)
+        } else {
+            guard try await $reps.requestConfirmation(for: reps, dialog: prompt) else { throw CancellationError() }
+        }
+        let message = try await store.performWorkoutAction("completeSet", token: state.token, reps: reps, pounds: weight)
         return .result(dialog: "\(message)")
     }
+
 }
 
 struct PreviousSetIntent: AppIntent {
@@ -34,10 +49,10 @@ struct PreviousSetIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let (_, item) = try await TrainingStore.shared.activeCommandTarget()
-        guard let sets = item.last?.sets, !sets.isEmpty else {
+        guard let sets = item.previous?.sets, !sets.isEmpty else {
             return .result(dialog: "There are no previous sets for \(item.name).")
         }
-        let previous = sets.map { "\($0.weight.weightText) pounds for \($0.reps)" }.joined(separator: ", ")
+        let previous = sets.map(\.spoken).joined(separator: ", ")
         return .result(dialog: "Last time for \(item.name), \(previous).")
     }
 }

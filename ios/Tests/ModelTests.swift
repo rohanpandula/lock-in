@@ -51,10 +51,40 @@ private struct Recorded: Decodable {
     }
 
     func run() async throws {
+        let decoder = JSONDecoder()
+        let previous = try decoder.decode(Exercise.Previous.self,
+            from: Data(#"{"easy":true,"sets":[{"weight":null,"reps":12},{"weight":null,"reps":1}]}"#.utf8))
+        try check(previous.easy == true && previous.sets.map(\.spoken) == ["12 reps", "1 rep"] &&
+                  previous.sets.map(\.summary) == ["12 reps", "1 rep"], "Previous sets should describe bodyweight reps without pounds")
+        let weighted = try decoder.decode(Exercise.Previous.self,
+            from: Data(#"{"sets":[{"weight":47.5,"reps":8}]}"#.utf8))
+        try check(weighted.sets.first?.spoken == "47.5 pounds for 8" && weighted.sets.first?.summary == "47.5 × 8",
+                  "Existing servers should still show the last weighted set")
+
+        let sample = Date(timeIntervalSince1970: 1_800_000_000)
+        let cutoff = ContinuousClock.now
+        let pulse = PulseWindow.Reading(bpm: 125, expires: cutoff)
+        try check(pulse.visible(at: cutoff - .milliseconds(1)) == 125 && pulse.visible(at: cutoff) == nil &&
+                  pulse.visible(at: cutoff + .milliseconds(1)) == nil, "Expired pulse visible during delayed redraw")
+        try check(PulseWindow.remaining(for: sample, at: sample.addingTimeInterval(17.5)) == 2.5,
+                  "A delayed Watch reading must keep the original expiry")
+        try check(PulseWindow.remaining(for: sample, at: sample.addingTimeInterval(21)) == 0,
+                  "A stale Watch reading must have no time left")
+        try check(PulseWindow.remaining(for: sample, at: sample.addingTimeInterval(-1)) == 20,
+                  "Clock skew must not extend the display window")
+
         let state: Dashboard = try await api("state")
         try check(state.today == state.live.day && !state.doneToday && !state.live.started, "Unexpected initial state")
         try check(state.recovery.source == "oura" && state.recovery.readiness == 84, "Expected synthetic Oura data")
         try check(state.minutes == [20, 45, 60], "Unexpected session durations")
+        let duration = RecoveryFormat.sleep
+        try check(duration.text(7.25) == "7h 15m" && duration.text(7.499) == "7h 30m", "Sleep precision changed")
+        try check(duration.comparison(7.499, median: 7.5) == "At median", "Equal sleep times showed a change")
+        try check(duration.comparison(7.25, median: 7.5) == "−15m vs median", "Sleep comparison lost its sign")
+        try check(duration.comparison(7.51, median: 7.499) == "+1m vs median", "Mismatched rounded minutes")
+        let score = RecoveryFormat.number("")
+        try check(score.comparison(79, median: 79.04) == "At median", "Equal scores showed a change")
+        try check(score.comparison(80, median: 75) == "+5 vs median", "Score comparison was incorrect")
         for minutes in state.minutes {
             let automatic: Workout = try await api("session?minutes=\(minutes)")
             try check(automatic.minutes == minutes, "Automatic session ignored duration")

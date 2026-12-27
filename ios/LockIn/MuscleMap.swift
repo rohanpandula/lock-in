@@ -8,8 +8,8 @@ struct MuscleMap: View {
         "Lats": "Lats", "Upper back": "Back", "Shoulders": "Shoulders"
     ]
     private var targets: [String] {
-        workout.exercises.compactMap { $0.pattern.flatMap { Self.area[$0] } }.reduce(into: []) { areas, target in
-            if !areas.contains(target) { areas.append(target) }
+        workout.exercises.compactMap(\.pattern).reduce(into: []) { names, name in
+            if Self.area[name] != nil, !names.contains(name) { names.append(name) }
         }
     }
     private func shape(_ name: String) -> some View {
@@ -20,7 +20,9 @@ struct MuscleMap: View {
     var body: some View {
         ZStack {
             shape("body").foregroundStyle(Color(white: 0.36))
-            ForEach(targets, id: \.self) { target in shape(target).foregroundStyle(Color.lime) }
+            ForEach(targets.compactMap { Self.area[$0] }, id: \.self) { layer in
+                shape(layer).foregroundStyle(Color.lime)
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Targets \(targets.joined(separator: ", "))")

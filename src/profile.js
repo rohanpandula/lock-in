@@ -12,7 +12,7 @@ export function preferences(input, bad) {
 
 export function recap(db, today, weekStart, addDays, patterns, profile, nextKind) {
   const workouts = db.prepare('SELECT count(*) AS n FROM sessions').get().n;
-  const sets = db.prepare("SELECT count(*) AS n FROM sets WHERE reps>0 AND mode IS NOT 'aero'").get().n;
+  const sets = db.prepare("SELECT count(*) AS n FROM recorded_sets WHERE reps>0 AND mode IS NOT 'aero'").get().n;
   const totalWeeks = 4;
   const first = addDays(weekStart(today),-7*(totalWeeks-1));
   const dates = db.prepare('SELECT DISTINCT date FROM sessions WHERE date BETWEEN ? AND ?').all(first,today);
@@ -20,10 +20,10 @@ export function recap(db, today, weekStart, addDays, patterns, profile, nextKind
   const highlights = [];
   if (workouts) {
     highlights.push('You trained in '+activeWeeks+' of the last four weeks, including this week.');
-    const heaviest = db.prepare(`SELECT name,weight,reps FROM sets WHERE weight>0 AND reps>0 AND mode IS NOT 'aero'
+    const heaviest = db.prepare(`SELECT name,weight,reps FROM recorded_sets WHERE weight>0 AND reps>0 AND mode IS NOT 'aero'
       ORDER BY weight DESC, reps DESC, id DESC LIMIT 1`).get();
     if (heaviest) highlights.push('Heaviest recorded set · '+heaviest.name+' · '+ +heaviest.weight.toFixed(1)+' lb × '+heaviest.reps+'.');
-    const most = db.prepare(`SELECT name,count(DISTINCT session_id) AS n FROM sets WHERE reps>0 AND mode IS NOT 'aero'
+    const most = db.prepare(`SELECT name,count(DISTINCT session_id) AS n FROM recorded_sets WHERE reps>0 AND mode IS NOT 'aero'
       GROUP BY name ORDER BY n DESC, name LIMIT 1`).get();
     if (most?.n > 1) highlights.push(most.name+' shows up most often, in '+most.n+' workouts.');
     if (profile.equipment !== 'bodyweight') {

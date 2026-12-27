@@ -26,7 +26,7 @@ export function makeHA({ kv, env }) {
   const viaSnapshot = viaSsh && !!snapshot;
   const configured = () => viaSsh || !!(base && env.HA_TOKEN);
   const allowed = Object.keys(HA_FIELDS).map(f => env['HA_ENTITY_' + f.toUpperCase()]).filter(Boolean);
-  let cache = null, pending = null;
+  let cache = null, pending = null, generation = 0;
 
   const entities = () => {
     const saved = viaSsh ? {} : kv.get('ha_entities', {});
@@ -43,7 +43,7 @@ export function makeHA({ kv, env }) {
 
   const num = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
-  async function read() {
+  async function read(version) {
     const ents = entities();
     const out = { at: Date.now(), errors: [] };
     const now = new Date(out.at);
@@ -79,7 +79,7 @@ export function makeHA({ kv, env }) {
         if (!Array.isArray(raw)) throw new Error();
         history = raw.flat().filter(s => s?.entity_id);
       } catch { out.errors.push('Oura history unavailable. Using saved nights where possible.'); }
-      out.ouraHistory = ouraBaseline(kv, query.sensors, history, out, now);
+      if (version === generation) out.ouraHistory = ouraBaseline(kv, query.sensors, history, out, now);
     }
     if (!viaSsh && ents.weight && out.weight) {
       try {
@@ -101,12 +101,29 @@ export function makeHA({ kv, env }) {
 
   return {
     configured, entities, viaSsh, viaSnapshot,
-    get latestSnapshot() { return viaSnapshot ? cache?.at : undefined; },
-    setEntities(next) { const clean = {}; for (const f of Object.keys(HA_FIELDS)) clean[f] = String(next[f] ?? '').trim(); kv.set('ha_entities', clean); cache = null; },
-    async body(maxAgeMs = 10 * 60000) {
+    get latestSnapshot() { return cache?.at; },
+    setEntities(next) {
+      const clean = {};
+      for (const [field, label] of Object.entries(HA_FIELDS)) {
+        const id = String(next[field] ?? '').trim();
+        if (id && !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(id)) {
+          throw new TypeError(`Check the ${label} entity ID. Use a name like sensor.readiness or leave it blank.`);
+        }
+        clean[field] = id;
+      }
+      kv.set('ha_entities', clean);
+      generation++;
+      cache = pending = null;
+    },
+    body: async function body(maxAgeMs = 10 * 60000) {
       if (!configured()) return null;
       if (cache && new Date(cache.at).toDateString() === new Date().toDateString() && Date.now() - cache.at < maxAgeMs) return cache;
-      pending ??= read().then(result => cache = result).finally(() => { pending = null; });
+      // A slow request using the old sensors must not publish readings, or
+      // clear the replacement request when it finishes.
+      const version = generation;
+      pending ??= read(version)
+        .then(result => version === generation ? (cache = result) : body())
+        .finally(() => { if (version === generation) pending = null; });
       return pending;
     },
   };

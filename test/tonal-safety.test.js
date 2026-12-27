@@ -225,11 +225,63 @@ test('legacy activity IDs are deduplicated and incomplete details stay retryable
     if (url.endsWith('/activities?limit=20')) return Response.json([1,2,'2',null].map(activityId => ({activityId, workoutPreview:{}})));
     assert.ok(url.endsWith('/workout-activities/2'));
     requests++;
-    return Response.json(requests === 1 ? {} : {workoutSetActivity:[]});
+    return Response.json(requests === 1 ? {} : {beginTime:'2026-01-01T12:00:00Z', workoutSetActivity:[]});
   });
   const known = new Set(['1']);
   await assert.rejects(client.fetchNew(known), /incomplete workout/);
   assert.equal((await client.fetchNew(known)).length, 1);
   assert.equal(requests, 2);
   assert.deepEqual([...known], ['1']);
+});
+
+test('an unusable legacy date is retryable, including a valid begin time fallback', async t => {
+  const kv = new Map([['tonal_user_id', 'user'], ['tonal_tokens', old]]);
+  const client = makeTonal({ kv, env: { TONAL_DELAY_MS: '0' } });
+  let beginTime;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/activity-summaries')) return Response.json({}, { status: 404 });
+    if (url.endsWith('/activities?limit=20')) {
+      return Response.json([{ activityId: 'lift', activityTime: 'unusable', workoutPreview: {} }]);
+    }
+    assert.ok(url.endsWith('/workout-activities/lift'));
+    return Response.json({ beginTime, workoutSetActivity: [] });
+  });
+  const known = new Set();
+  await assert.rejects(client.fetchNew(known), /workout date/);
+  assert.equal(known.size, 0);
+  beginTime = '2026-01-01T12:00:00Z';
+  const [item] = await client.fetchNew(known);
+  assert.equal(item.activity.activityTime, beginTime);
+});
+
+test('legacy workout flags and identity are respected without requiring fields older clients omit', async t => {
+  const kv = new Map([['tonal_user_id', 'user'], ['tonal_tokens', old]]);
+  const client = makeTonal({ kv, env: { TONAL_DELAY_MS: '0' } });
+  const record = { activityId:'a', workoutPreview:{ beginTime:'2026-12-24T20:00:00Z' } };
+  const detail = { workoutSetActivity:[] };
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/activity-summaries')) return Response.json({}, { status:404 });
+    if (url.endsWith('/activities?limit=20')) return Response.json([record]);
+    assert.ok(url.endsWith('/workout-activities/a'));
+    return Response.json(detail);
+  });
+  const read = () => client.fetchNew(new Set());
+  for (const item of [record, detail]) {
+    for (const [key, value] of Object.entries({completed:false, deletedAt:'2026-12-24', userId:'other', activityType:'External'})) {
+      item[key] = value;
+      assert.deepEqual(await read(), []);
+      delete item[key];
+    }
+  }
+  detail.id = 'b';
+  await assert.rejects(read, /incomplete workout details/);
+  detail.id = 'a';
+  assert.equal((await read())[0].activity.activityTime, record.workoutPreview.beginTime);
+  record.activityTime = '2026-02-29T14:00:00Z';
+  detail.beginTime = '2026-12-25T19:00:00Z';
+  assert.equal((await read())[0].activity.activityTime, detail.beginTime);
+  record.workoutPreview.beginTime = detail.beginTime = record.activityTime;
+  await assert.rejects(read, /invalid workout date/);
+  detail.beginTime = '2024-02-29T00:30:00+02:00';
+  assert.equal((await read())[0].activity.activityTime, detail.beginTime);
 });

@@ -66,5 +66,11 @@ export function startMock({ activityTime = new Date().toISOString() } = {}) {
     }
     json(404, { error: 'not found' });
   });
-  return new Promise((resolve) => server.listen(0, () => resolve({ port: server.address().port, state, close: () => server.close() })));
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve({ port: server.address().port, state, close: () => server.close() });
+    });
+  });
 }

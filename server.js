@@ -4,19 +4,21 @@ import { connectTonal } from './src/connect-tonal.js';
 import { defaults, preferences, recap, celebration } from './src/profile.js';
 import { bodyweightPlan, bodyMoves } from './src/starters.js';
 import { pairing, invite } from './src/pairing.js';
-import { workoutGoal, completedResult, matchesSent, receipt } from './src/handoff.js';
-import { matchManual } from './src/reconcile.js';
+import { workoutGoal, completedResult, sentMatch, receipt } from './src/handoff.js';
+import { matchManualImports } from './src/reconcile.js';
 import { liveWorkout } from './src/live.js';
+import { limitText } from './public/text.js';
+import { atomic, saveReceipts, validRequestId } from './src/receipts.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { openDb } from './src/db.js';
-import { prescribeLift, prescribeAero, decideKind, decideEffort, EFFORTS, progress, patternStatus, allItems, groupOf, MINUTES, MOVES, TONAL_MUSCLES, PATTERNS, ACCESSORIES, DEFAULT_PREFS } from './src/program.js';
+import { BODY_AREAS, INTERVAL_KEYS, prescribeLift, prescribeAero, decideKind, decideEffort, EFFORTS, MAX_LOG_WEIGHT, progress, progressionSets, patternStatus, allItems, groupOf, MINUTES, MOVES, TONAL_MUSCLES, PATTERNS, ACCESSORIES, DEFAULT_PREFS } from './src/program.js';
 import { resolveMoves, importKeys, sameId, eligible, canCustomize } from './src/movements.js';
 import { makeTonal, buildTonalSets } from './src/tonal.js';
 import { recovery } from './src/recovery.js';
-import { trainingInsights } from './src/coach.js';
+import { trainingInsights, trainingTime } from './src/coach.js';
 import { healthSummaries } from './src/health.js';
 import { makeHA, HA_FIELDS } from './src/ha.js';
 
@@ -33,7 +35,7 @@ const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const addDays = (s, n) => { const d = new Date(`${s}T12:00:00`); d.setDate(d.getDate() + n); return ymd(d); };
 const dow = (s) => (new Date(`${s}T12:00:00`).getDay() + 6) % 7; // Monday = 0
 const weekStart = (s) => addDays(s, -dow(s));
-const validDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
+const validDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
 
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 const bad = (msg) => new HttpError(400, msg);
@@ -64,6 +66,7 @@ function createLog({db,kv}, env, name, owner) {
 const scope = kv.get('scope') || crypto.randomUUID();
 kv.set('scope',scope);
 const profile = () => kv.get('training_profile',defaults);
+const receipts = saveReceipts(db, bad);
 let progressState = null;
 
 const tonal = makeTonal({ kv, env });
@@ -102,9 +105,9 @@ function getPrefs() {
   return Object.fromEntries(Object.entries(merged).filter(([k, v]) => MOVES[k] && v !== 'normal'));
 }
 function setPref(key, pref) { kv.set('prefs', { ...kv.get('prefs', {}), [key]: pref }); }
-const benchedMap = () => Object.fromEntries(Object.entries(kv.get('benched', {})).filter(([, until]) => until >= today()));
-const swapsToday = () => db.prepare('SELECT from_key, to_key FROM swaps WHERE date = ? ORDER BY id').all(today()).map((r) => [r.from_key, r.to_key]);
-const engineContext = () => ({ prefs: getPrefs(), benched: Object.keys(benchedMap()), swaps: swapsToday() });
+const benchedMap = (day = today()) => Object.fromEntries(Object.entries(kv.get('benched', {})).filter(([, until]) => until >= day));
+const swapsFor = date => db.prepare('SELECT from_key, to_key FROM swaps WHERE date = ? ORDER BY id').all(date).map((r) => [r.from_key, r.to_key]);
+const engineContext = date => ({ prefs: getPrefs(), benched: Object.keys(benchedMap(date)), swaps: swapsFor(date) });
 
 // Patterns in the swap log worth asking about. One question per move, only until answered.
 function nudges() {
@@ -128,7 +131,7 @@ function nudges() {
 
 function weekInfo(date) {
   const start = weekStart(date);
-  const sessions = db.prepare('SELECT id, date, kind, minutes, source, title FROM sessions WHERE date BETWEEN ? AND ? ORDER BY date, id').all(start, addDays(start, 6));
+  const sessions = db.prepare('SELECT id, date, kind, minutes, duration_s, source, title FROM sessions WHERE date BETWEEN ? AND ? ORDER BY date, id').all(start, addDays(start, 6));
   const aero = sessions.filter((s) => s.kind === 'AERO').length;
   return { start, done: sessions.length, lifts: sessions.length - aero, aero, sessions };
 }
@@ -152,19 +155,28 @@ function weightTrend(body) {
 }
 
 // What the recent log says about fatigue. Oura readiness and the scale are used when Home Assistant has them.
+function recoveryPlan(body, load) {
+  const settings = profile();
+  return recovery(body, new Date(), load, settings.completed ? settings.minutes : 45);
+}
+
 async function loadSignals(includeZones) {
   const date = today();
-  const recent7 = db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE date BETWEEN ? AND ?').get(addDays(date, -7), addDays(date, -1)).n;
+  const week = [addDays(date, -7), addDays(date, -1)];
+  const recent7 = db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE date BETWEEN ? AND ?').get(...week).n;
   let lastFails = 0;
-  const lastLift = db.prepare("SELECT id FROM sessions WHERE kind != 'AERO' AND date < ? AND COALESCE(effort, '') != 'easy' ORDER BY date DESC, id DESC LIMIT 1").get(date);
-  if (lastLift) {
+  // The next lift can be an easy day. Completing it clears the short-term
+  // signal without changing which working sets determine the next weight.
+  const lastLift = db.prepare("SELECT id, effort FROM sessions WHERE kind != 'AERO' AND date BETWEEN ? AND ? ORDER BY date DESC, id DESC LIMIT 1").get(...week);
+  if (lastLift && lastLift.effort !== 'easy') {
     const worst = db.prepare('SELECT key, MIN(reps) AS r FROM sets WHERE session_id = ? AND key IS NOT NULL AND reps IS NOT NULL AND weight IS NOT NULL GROUP BY key').all(lastLift.id);
     lastFails = worst.filter((w) => MOVES[w.key]?.reps && w.r < MOVES[w.key].reps[0]).length;
   }
   let body = null;
   try { body = await ha.body(); } catch {}
-  const rest = recovery(body, new Date(), insights(date, false, includeZones).load);
-  return { readiness: rest.readiness, fatigue: rest.level === 'tired' ? rest.reason : null, recent7, lastFails, fastLoss: !!weightTrend(body)?.fast };
+  const rest = recoveryPlan(body, insights(date, false, includeZones).load);
+  return { readiness: rest.readiness, rebound: rest.rebound, suggestedMinutes: rest.suggestedMinutes,
+    fatigue: rest.level === 'tired' ? rest.reason : null, recent7, lastFails, fastLoss: !!weightTrend(body)?.fast };
 }
 
 // The one place a session is built. Same day + same history = same workout, so the log,
@@ -174,6 +186,7 @@ async function prescribe(minutes, kind, effortOverride, includeZones = true) {
   const auto = decide(date);
   kind ||= auto.kind;
   const signals = await loadSignals(includeZones);
+  minutes ??= signals.suggestedMinutes;
   const {equipment,experience,goal} = profile();
   const gentle = experience === 'new' || goal === 'consistency';
   const gentleWhy = experience === 'new' ? 'Start with fewer sets while you learn the movements.' : 'A shorter routine fits your consistency goal.';
@@ -195,9 +208,9 @@ async function prescribe(minutes, kind, effortOverride, includeZones = true) {
   const effort = effortOverride || call.effort;
   // A background import can change the rotation while someone is mid-set.
   // Keep the starting history and preferences, but still apply explicit swaps.
-  const { plan, context } = live.read();
-  const active = plan?.kind === kind && plan.minutes === minutes && plan.effort === effort && context;
-  const s = prescribeLift({ minutes, today: date, effort, noBench:equipment==='noBench', ...engineContext(), ...(active || trainingClock()) });
+  const active = activeContext({kind, minutes, effort});
+  const day = active?.day || date;
+  const s = prescribeLift({ minutes, today: day, effort, noBench:equipment==='noBench', ...engineContext(day), ...(active || trainingClock()) });
   return { ...s, equipment, why: auto.kind === 'LIFT' ? s.why : `Your call: lifting instead of cardio. ${s.why}`, auto: auto.kind,
     autoEffort: call.effort, effortLabel: EFFORTS[effort].label, effortHow: EFFORTS[effort].how, effortWhy: effort === call.effort ? call.why : 'Your call.' };
 }
@@ -206,62 +219,99 @@ async function prescribe(minutes, kind, effortOverride, includeZones = true) {
 // The last two sessions that have real numbers for this lift, newest first.
 // A personal variation starts with its own baseline. Legacy manual sets belong
 // to the standard exercise, never to a newly linked Custom Move.
-function activeVariation(key) {
-  const link = moveMap()[key];
+function activeVariation(key, links = moveMap()) {
+  const link = links[key];
   return link?.custom ? String(link.id) : null;
 }
-function historyFor(key, id = activeVariation(key), exclude = 0) {
-  const rows = db.prepare(`SELECT s.id, s.date, t.weight, t.reps FROM sessions s JOIN sets t ON t.session_id = s.id
-    WHERE t.key = ? AND t.variant IS ? AND t.weight IS NOT NULL AND t.reps IS NOT NULL
-    AND s.id != ? AND COALESCE(s.effort, '') != 'easy' ORDER BY s.date DESC, s.id DESC, t.idx`).iterate(key, id, exclude);
+// Recall includes easy sessions and sets logged without a load. Progression
+// compares weighted working sets only. Both stay scoped to the same variation.
+function movementHistory(key, id = activeVariation(key), exclude = 0) {
+  const rows = db.prepare(`SELECT s.id, s.date, s.kind, s.source, s.title, s.minutes, s.effort, t.weight, t.reps FROM sessions s JOIN sets t ON t.session_id = s.id
+    WHERE t.key = ? AND t.variant IS ? AND t.reps IS NOT NULL
+    AND s.id != ? ORDER BY s.date DESC, s.id DESC, t.idx`).iterate(key, id, exclude);
   const result = [];
+  let latest, latestID;
   for (const row of rows) {
+    if (!latest) {
+      latestID = row.id;
+      latest = { date: row.date, easy: row.effort === 'easy', sets: [] };
+    }
+    if (row.id === latestID) latest.sets.push({ weight: row.weight, reps: row.reps });
+    if (row.weight == null || row.effort === 'easy') continue;
     if (result.at(-1)?.id !== row.id) {
       if (result.length === 2) break;
-      result.push({ id: row.id, date: row.date, sets: [] });
+      // Tonal reports elapsed time. Only a known template states its budget.
+      const template = row.source === 'tonal' && /^Lock In (?:Aero )?(?:Easy )?\d{4} (20|45|60)$/i.exec(row.title);
+      const minutes = row.source === 'tonal' ? (template ? Number(template[1]) : null) : row.minutes;
+      result.push({ id: row.id, date: row.date, minutes, kind: row.kind, sets: [] });
     }
     result.at(-1).sets.push({ weight: row.weight, reps: row.reps });
   }
-  return result.map(({ date, sets }) => ({ date, sets }));
+  const working = result.map(({ date, sets, minutes, kind }) => ({ date, sets, minutes, kind }));
+  return { latest, working };
+}
+
+function historyFor(key, id, exclude) {
+  return movementHistory(key, id, exclude).working;
+}
+
+function nextWeight(key, history) {
+  const last = history[0], move = MOVES[key];
+  if (!last || !move.reps) return null;
+  const sets = progressionSets(key, last.minutes, last.kind);
+  return progress({ reps: move.reps, sets, step: move.step }, history, today());
 }
 
 // Easy-day sets are left out of the history above: they stop well short of failure on purpose,
 // so they say nothing about whether the weight should move.
 function withHints(session) {
-  const links = moveMap();
+  const links = activeContext(session)?.links || moveMap();
   const easy = session.effort === 'easy';
   for (const it of allItems(session)) {
-    if (it.aero || session.equipment === 'bodyweight') continue;
+    if (it.aero) continue;
+    const { latest, working: history } = movementHistory(it.key, activeVariation(it.key, links));
+    if (latest) it.lastPerformed = latest;
+    if (session.equipment === 'bodyweight') continue;
     if (links[it.key]?.custom) {
       it.customName = links[it.key].name;
       it.id += '-' + links[it.key].id;
     }
-    const history = historyFor(it.key);
-    const plan = progress({ ...it, step: MOVES[it.key].step }, history, today());
+    const plan = nextWeight(it.key, history);
     if (!plan) {
-      it.target = it.key === 'revcrunch' ? 'Slow on the way down. Add resistance once 15 is easy.' : `First time. Pick a weight you could move for ${it.reps[1] + 2} clean reps.`;
+      it.target = it.key === 'revcrunch' ? 'Slow on the way down. Add resistance once 15 is easy.' : `${latest ? "For your first working set, pick" : "First time. Pick"} a weight you could move for ${it.reps[1] + 2} clean reps.`;
     } else {
-      it.last = history[0];
+      it.last = { date: history[0].date, sets: history[0].sets };
       it.suggest = { weight: plan.weight, move: plan.move };
       it.target = easy ? `${plan.weight} lb, your working weight. Stop 3 reps short.` : it.amrap ? `${plan.note} Last set: as many clean reps as you can.` : plan.note;
     }
-    if (it.warmup) it.warmup = it.warmup.map((w) => ({ ...w, weight: plan ? Math.max(1, Math.round((plan.weight * w.pct) / 100)) : null }));
+    if (it.warmup) it.warmup = it.warmup.map((w) => ({ ...w, weight: plan ? Math.min(plan.weight, Math.max(1, Math.round((plan.weight * w.pct) / 100))) : null }));
   }
   session.goal = workoutGoal(session);
   return session;
 }
 
 // ---------- sessions ----------
+// Reserve IDs inside the same transaction as the entry. SQLite can reuse the
+// largest deleted rowid, which would let a delayed delete erase a later entry.
+// Start above the old rowid range, including IDs removed before this upgrade.
+function nextEntryId() {
+  const previous = kv.get('last_entry_id') ?? Math.max(Date.now(),
+    db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM sessions').get().id,
+    db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM shots').get().id);
+  const id = previous + 1;
+  if (!Number.isSafeInteger(id)) throw bad('Cannot assign an entry number. No changes saved.');
+  kv.set('last_entry_id', id);
+  return id;
+}
+
 function insertSession(s, sets) {
-  db.exec('BEGIN');
-  try {
-    const r = db.prepare(`INSERT INTO sessions (date, kind, minutes, source, tonal_id, title, duration_s, volume, notes, effort, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(s.date, s.kind, s.minutes ?? null, s.source, s.tonal_id ?? null, s.title ?? null, s.duration_s ?? null, s.volume ?? null, s.notes ?? null, s.effort ?? null, new Date().toISOString());
-    const id = Number(r.lastInsertRowid);
+  return atomic(db, () => {
+    const id = nextEntryId();
+    db.prepare(`INSERT INTO sessions (id, date, kind, minutes, source, tonal_id, title, duration_s, volume, notes, effort, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, s.date, s.kind, s.minutes ?? null, s.source, s.tonal_id ?? null, s.title ?? null, s.duration_s ?? null, s.volume ?? null, s.notes ?? null, s.effort ?? null, new Date().toISOString());
     replaceSets(id, sets);
-    db.exec('COMMIT');
     return id;
-  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  });
 }
 
 function replaceSets(sessionId, sets) {
@@ -270,10 +320,34 @@ function replaceSets(sessionId, sets) {
   sets.forEach((t, i) => ins.run(sessionId, i, t.key ?? null, t.name, t.weight ?? null, t.reps ?? null, t.mode ?? null, t.movementId ?? null, t.variant ?? null));
 }
 
-function history(limit = 40) {
-  const sessions = db.prepare('SELECT * FROM sessions ORDER BY date DESC, id DESC LIMIT ?').all(limit);
-  const q = db.prepare('SELECT name, weight, reps, mode, movement_id, variant FROM sets WHERE session_id = ? ORDER BY idx');
-  return sessions.map((s) => {
+// Both lists are ordered by local calendar day, then by the stable entry ID.
+// A date/ID boundary still works when another screen removes the boundary row.
+function earlierEntries(table, size, before) {
+  const values = [];
+  if (before != null) {
+    const parts = /^(\d{4}-\d{2}-\d{2})\.([1-9]\d*)$/.exec(before);
+    if (!parts || !validDate(parts[1]) || !Number.isSafeInteger(Number(parts[2]))) throw bad('Invalid history position.');
+    values.push(parts[1], Number(parts[2]));
+  }
+  const where = values.length ? 'WHERE (date, id) < (?, ?)' : '';
+  const rows = db.prepare(`SELECT * FROM ${table} ${where} ORDER BY date DESC, id DESC LIMIT ?`).all(...values, size + 1);
+  const more = rows.length > size;
+  if (more) rows.pop();
+  const last = rows.at(-1);
+  return { rows, next:more ? last.date + '.' + last.id : null };
+}
+
+function recentShots() {
+  const { rows: shots, next: shotsNext } = earlierEntries('shots', 12);
+  const latest = shotsNext && db.prepare('SELECT * FROM shots ORDER BY id DESC LIMIT 1').get();
+  const lastAddedShot = latest && !shots.some(s => s.id === latest.id) ? latest : null;
+  return { shots, shotsNext, lastAddedShot };
+}
+
+function history(before) {
+  const { rows, next } = earlierEntries('sessions', 40, before);
+  const q = db.prepare('SELECT name, weight, reps, mode, movement_id, variant FROM recorded_sets WHERE session_id = ? ORDER BY idx');
+  const sessions = rows.map((s) => {
     const byMove = [];
     for (const t of q.all(s.id)) {
       let g = byMove.at(-1);
@@ -282,8 +356,14 @@ function history(limit = 40) {
       }));
       g.sets.push({ weight: t.weight, reps: t.reps });
     }
+    // Earlier manual sessions predate stored totals. Trainer totals remain authoritative.
+    if (s.source === 'manual' && s.volume == null) {
+      s.volume = Math.round(byMove.reduce((sum, move) => move.mode === 'aero' ? sum :
+        sum + move.sets.reduce((n, t) => n + t.weight * t.reps, 0), 0));
+    }
     return { ...s, moves: byMove };
   });
+  return { sessions, next };
 }
 
 // ---------- Tonal ----------
@@ -355,6 +435,7 @@ function handoff() {
 }
 let sending = null;
 async function saveTemplate({title, sets, session, map, saved, body}) {
+  if (body.requestId != null && !validRequestId(body.requestId)) throw bad('Invalid save identifier.');
   // Coalesce double-taps, cross-device retries and a lost acknowledgement.
   const signature = crypto.createHash('sha256').update(JSON.stringify([title, sets])).digest('hex');
   if (sending) {
@@ -377,7 +458,7 @@ async function saveTemplate({title, sets, session, map, saved, body}) {
     const res = await tonal.createWorkout(title, sets);
     const templateId = res?.id ?? null;
     if (Object.keys(body.picks || {}).length) saveLinks(saved);
-    kv.set('tonal_handoff', { key:crypto.randomUUID(), day, sentAt, title, signature, moves,
+    kv.set('tonal_handoff', { key:crypto.randomUUID(), requestId:body.requestId, day, sentAt, title, signature, moves,
       workout:session.title, minutes:session.minutes, kind:session.kind, effort:session.effort, templateId });
     return { title, id:templateId, skipped:[], handoff:handoff() };
   })();
@@ -395,13 +476,12 @@ async function tonalSync() {
 
   const sent = currentHandoff();
   const matching = [];
-  let imported = 0;
-  for (const { activity: a, detail } of fresh.reverse()) {
+  const batch = fresh.reverse().map(({ activity: a, detail, startedAt }) => {
     const p = a.workoutPreview;
     const title = p.workoutTitle || 'Tonal workout';
     const ours = OURS.test(title);
     const kind = /aero/i.test(`${title} ${p.targetArea || ''}`) ? 'AERO' : ours ? 'LIFT' : 'T';
-    const date = ymd(new Date(a.activityTime || detail?.beginTime || p.beginTime));
+    const date = ymd(new Date(a.activityTime));
     const sets = (detail?.workoutSetActivity || []).filter((t) => !t.warmUp && t.repCount > 0).map((t) => {
       const id = t.customMovementId ?? t.movementId;
       const key = keyById.get(String(id)) || null;
@@ -411,16 +491,31 @@ async function tonalSync() {
         key, movementId: id == null ? null : String(id), variant: custom ? String(id) : null,
         name: m?.name || t.movementName || saved[key]?.name || 'Unknown movement',
         weight: t.avgWeight ?? t.baseWeight ?? null, reps: t.repCount,
-        mode: t.eccentric ? 'eccentric' : t.chains ? 'chains' : t.burnout ? 'burnout' : t.dropSet ? 'dropset' : t.spotter ? 'spotter' : null,
+        mode: INTERVAL_KEYS.has(key) ? 'aero' : t.eccentric ? 'eccentric' : t.chains ? 'chains' : t.burnout ? 'burnout' : t.dropSet ? 'dropset' : t.spotter ? 'spotter' : null,
       };
     });
     const meta = { tonal_id: a.activityId, title, duration_s: p.totalDuration ?? detail?.totalDuration ?? null, volume: p.totalVolume ?? detail?.totalVolume ?? null };
-    const candidates = ours ? db.prepare("SELECT * FROM sessions WHERE date = ? AND kind = ? AND source = 'manual' AND tonal_id IS NULL").all(date, kind) : [];
-    if (candidates.length) {
-      const rows = db.prepare('SELECT key, variant, weight, reps FROM sets WHERE session_id = ?');
-      for (const candidate of candidates) candidate.sets = rows.all(candidate.id);
-    }
-    const manual = matchManual({date, kind, title, sets}, candidates);
+    return { date, kind, title, ours, sets, meta, startedAt };
+  });
+  const byDay = new Map(), replacements = new Map();
+  for (const entry of batch) {
+    if (!entry.ours) continue;
+    if (!byDay.has(entry.date)) byDay.set(entry.date, []);
+    byDay.get(entry.date).push(entry);
+  }
+  const sessions = db.prepare("SELECT * FROM sessions WHERE date = ? AND source IN ('manual','tonal')");
+  const rows = db.prepare('SELECT key, variant, weight, reps FROM sets WHERE session_id = ?');
+  for (const [date, entries] of byDay) {
+    const existing = sessions.all(date);
+    if (!existing.some(s => s.source === 'manual' && s.tonal_id == null)) continue;
+    for (const s of existing) s.sets = rows.all(s.id);
+    for (const [entry, manual] of matchManualImports(entries, existing)) replacements.set(entry, manual);
+  }
+
+  let imported = 0;
+  for (const entry of batch) {
+    const { date, kind, title, ours, sets, meta, startedAt } = entry;
+    const manual = replacements.get(entry);
     let id = manual?.id;
     if (manual) {
       db.exec('BEGIN');
@@ -432,19 +527,22 @@ async function tonalSync() {
     } else {
       id = insertSession({ date, kind, minutes: meta.duration_s ? Math.round(meta.duration_s / 60) : null, source: 'tonal', effort: ours && /\bEasy\b/i.test(title) ? 'easy' : null, ...meta }, sets);
     }
-    if (matchesSent(sent, {title, at:Date.parse(detail?.beginTime || p.beginTime || a.activityTime), sets}))
-      matching.push({id, sets, duration:meta.duration_s, date});
+    const match = sentMatch(sent, {title, at:startedAt, sets});
+    if (match) matching.push({id, sets, duration:meta.duration_s, date, match});
     imported++;
   }
   // An unrelated import must never complete a pending plan. In an ambiguous
   // batch the actual activities stay in History without an invented match.
-  if (matching.length === 1) {
-    const {id, sets, duration, date} = matching[0];
+  const complete = matching.filter(m => m.match === 'completed');
+  if (complete.length === 1) {
+    const {id, sets, duration, date} = complete[0];
     const result = completedResult(sent,id,sets,duration,date,historyFor);
     kv.set('tonal_handoff', {...sent, result});
     const {plan, context, day} = live.read();
     if (!context && day === sent.day && plan && ['kind','minutes','effort'].every(k => plan[k] === sent[k]))
       live.touch(true);
+  } else if (matching.length === 1 && !sent.reviewId) {
+    kv.set('tonal_handoff', {...sent, reviewId: matching[0].id});
   }
   return imported;
 }
@@ -472,13 +570,40 @@ const parseSession = (q) => {
 
 const live = liveWorkout(kv, today, parseSession, bad,
   () => new HttpError(409, 'Workout changed on another device. Reload before editing.'),
-  () => ({ ...trainingClock(), prefs: getPrefs() }));
-// Background updates are visible to idle clients without invalidating edits.
-function clientLive({ day, revision, plan, draft } = live.read()) {
-  const card = handoff();
-  const update = [tonal.configured(), kv.get('tonal_status')?.at, ha.latestSnapshot, paired ? health.version : null, card?.key, card?.status].join('/');
-  return {day, revision, plan, draft, update};
+  () => ({ ...trainingClock(), prefs: getPrefs(), links: moveMap() }));
+
+// A separate library refresh or link edit must not change movement identity
+// or progression for an existing set. New workouts pick up the new links.
+function activeContext(session) {
+  const { plan, context, day } = live.read();
+  if (context && plan && ['kind','minutes','effort'].every(key => plan[key] === session[key]))
+    return { ...context, day };
+  return null;
 }
+// Background updates are visible to idle clients without invalidating edits.
+function shotsChanged() {
+  kv.set('shots_version', kv.get('shots_version', 0) + 1);
+}
+function clientLive({ day, revision, plan, draft, notes } = live.read()) {
+  const card = handoff();
+  const update = [today(), tonal.configured(), kv.get('tonal_status')?.at, ha.latestSnapshot, paired ? health.version : null, card?.key, card?.status, kv.get('shots_version', 0)].join('/');
+  return {day, revision, plan, draft, update, notes};
+}
+function checkFinishedSets(current, sets) {
+  // Several interval blocks can use the same movement. Consume a submitted
+  // entry for each checked row, even if the current rotation has changed.
+  const remaining = new Map();
+  for (const { key } of sets) remaining.set(key, (remaining.get(key) || 0) + 1);
+  for (const [id, rows] of Object.entries(current.draft)) {
+    const count = [rows].flat().filter(row => row.done).length;
+    if (!count) continue;
+    const key = id.split('-')[0];
+    const left = (remaining.get(key) || 0) - count;
+    if (left < 0) throw bad('A checked set is missing. Review the workout before logging.');
+    remaining.set(key, left);
+  }
+}
+
 function profileInfo() {
   const settings = profile(), date = today(), {last,extra} = trainingClock();
   const summary = recap(db,date,weekStart,addDays,patternStatus(date,last,extra),settings,decide(date).kind);
@@ -511,6 +636,7 @@ const routes = {
     } finally { signingIn=false; }
   },
   'GET /api/live': async () => clientLive(),
+  'GET /api/receipt': async ({query}) => receipts.read(query.kind, query.requestId),
   'POST /api/live': async ({body}) => clientLive(live.write(body)),
   'POST /api/health/summary': async ({body}) => health.upload(body),
   'POST /api/health/clear': async ({body}) => health.clear(body),
@@ -521,18 +647,18 @@ const routes = {
     const week = weekInfo(date);
     const { last, extra } = trainingClock();
     const {load, coach} = insights(date, true);
-    const rest = recovery(body, new Date(), load);
+    const rest = recoveryPlan(body, load);
     const readiness = rest.readiness;
     return {
       paired, scope, live:clientLive(), today: date, timeZone, week, doneToday: week.sessions.some((s) => s.date === date),
       // Time is the one thing the app can't know. It suggests; you confirm.
-      next: { kind: decide(date, week).kind, minutes: rest.suggestedMinutes===20 ? 20 : profile().completed ? profile().minutes : rest.suggestedMinutes, readiness: readiness ?? null },
+      next: { kind: decide(date, week).kind, minutes: rest.suggestedMinutes, readiness: readiness ?? null },
       recovery: rest, coach, weightTrend: weightTrend(body),
       patterns: patternStatus(date, last, extra).map((p) => ({ label: p.label, short: p.short, days: p.days, rested: p.rested })),
       minutes: MINUTES,
       nudges: nudges(), benched: Object.entries(benchedMap()).map(([key, until]) => ({ key, name: MOVES[key]?.name || key, until })),
       groups: [...Object.values(PATTERNS).map((g) => ({ ...g, main: true })), ...ACCESSORIES].map((g) => ({ label: g.label, main: !!g.main, moves: g.moves.map((key) => ({ key, name: MOVES[key].name, pref: getPrefs()[key] || 'normal' })) })),
-      body, bodyError, shots: db.prepare('SELECT * FROM shots ORDER BY date DESC, id DESC LIMIT 12').all(),
+      body, bodyError, ...recentShots(),
       tonal: { configured: tonal.configured(), status: kv.get('tonal_status'), handoff:handoff() },
       ha: { configured: ha.configured(), viaSsh: ha.viaSsh, viaSnapshot: ha.viaSnapshot, entities: ha.entities(), fields: HA_FIELDS },
     };
@@ -541,43 +667,50 @@ const routes = {
   'POST /api/log': async ({ body }) => {
     const { kind, minutes, effort } = parseSession(body);
     const session = await prescribe(minutes, kind, effort);
-    const sets = [];
-    for (const t of Array.isArray(body.sets) ? body.sets : []) {
-      const moveName = Object.hasOwn(MOVES,t.key) ? MOVES[t.key].name :
-        session.equipment==='bodyweight' && Object.hasOwn(bodyMoves,t.key) ? bodyMoves[t.key] : null;
-      if (!moveName) throw bad('Unknown movement.');
-      const weight = t.weight === null || t.weight === '' || t.weight === undefined ? null : Number(t.weight);
-      const reps = Number(t.reps);
-      if ((weight !== null && !(weight >= 0 && weight <= 1000)) || !(Number.isInteger(reps) && reps > 0 && reps <= 500)) throw bad(`Bad set for ${moveName}.`);
-      sets.push({ key: t.key, name: moveName, weight, reps, mode: t.mode || null });
-    }
-    if (paired || body.revision != null) {
-      const current = live.check(body);
-      const checked = Object.values(current.draft).flat().filter(row => row.done).length;
-      if (checked > sets.length) throw bad('A checked set is missing. Review the workout before logging.');
-    }
-    // A uniquely matching Tonal activity may fill in a manual placeholder.
-    if (!sets.length) for (const it of allItems(session)) sets.push({ key: it.key, name: it.name, weight: null, reps: null, mode: it.aero ? 'aero' : it.mode });
-    const links = moveMap();
-    for (const set of sets) {
-      const link = links[set.key];
-      if (link?.custom) {
-        set.name = link.name;
-        set.movementId = set.variant = String(link.id);
+    return receipts.save('workout', body, () => {
+      const current = paired || body.revision != null ? live.check(body) : null;
+      if (!Array.isArray(body.sets)) throw bad('Review the sets before saving.');
+      const sets = body.sets.map(t => {
+        if (!t || typeof t.key !== 'string' ||
+            (t.mode != null && typeof t.mode !== 'string') ||
+            (t.weight != null && !['number','string'].includes(typeof t.weight)) ||
+            !['number','string'].includes(typeof t.reps)) throw bad('Review the movement, weight, and reps for each set.');
+        const name = Object.hasOwn(MOVES, t.key) ? MOVES[t.key].name :
+          session.equipment === 'bodyweight' && Object.hasOwn(bodyMoves, t.key) ? bodyMoves[t.key] : null;
+        if (!name) throw bad('Unknown movement.');
+        const weight = t.weight == null || t.weight === '' ? null : Number(t.weight);
+        const reps = Number(t.reps);
+        if ((weight !== null && !(weight >= 0 && weight <= MAX_LOG_WEIGHT)) || !(Number.isInteger(reps) && reps > 0 && reps <= 500)) {
+          throw bad(`Bad set for ${name}.`);
+        }
+        return { key:t.key, name, weight, reps, mode:INTERVAL_KEYS.has(t.key) ? 'aero' : t.mode || null };
+      });
+      if (current) checkFinishedSets(current, sets);
+      // A uniquely matching Tonal activity may fill in a manual placeholder.
+      if (!sets.length) for (const it of allItems(session)) sets.push({ key: it.key, name: it.name, weight: null, reps: null, mode: it.aero ? 'aero' : it.mode });
+      const active = activeContext(session);
+      const links = active?.links || moveMap();
+      const date = active?.day || today();
+      for (const set of sets) {
+        const link = links[set.key];
+        if (link?.custom) {
+          set.name = link.name;
+          set.movementId = set.variant = String(link.id);
+        }
       }
-    }
-    const outcome = celebration(db,sets);
-    const id = insertSession({ date: today(), kind: session.kind, minutes, source: 'manual', effort: session.effort, title: `${session.title} · ${minutes} min${session.effort === 'easy' ? ' · easy' : ''}`, notes: String(body.notes || '').slice(0, 2000) || null }, sets);
-    live.touch(true);
-    let next = decide(today()).kind === 'AERO' ? 'Your next plan starts with conditioning.' :
-      session.equipment === 'bodyweight' ? 'Your next bodyweight circuit is ready in Today.' : 'See your next lift in Today. Your completed sets inform the rotation.';
-    if (session.kind === 'LIFT' && session.equipment !== 'bodyweight' && sets.some(s => s.reps && s.weight > 0)) {
-      const moves = allItems(session).map(({key, sets}) => ({key, sets, id:key, variant:activeVariation(key)}));
-      const result = completedResult({moves, effort:session.effort},id,
-        sets.map(s => ({...s, movementId:s.key})),null,today(),historyFor,true);
-      if (result) next = [result.detail, result.next].join(' ');
-    }
-    return { id,celebration:{...outcome,next} };
+      const outcome = celebration(db,sets);
+      const id = insertSession({ date, kind: session.kind, minutes, source: 'manual', effort: session.effort, title: `${session.title} · ${minutes} min${session.effort === 'easy' ? ' · easy' : ''}`, volume: outcome.volume, notes: limitText(String(body.notes ?? current?.notes ?? ''), 2000) || null }, sets);
+      live.touch(true);
+      let next = decide(today()).kind === 'AERO' ? 'Your next plan starts with conditioning.' :
+        session.equipment === 'bodyweight' ? 'Your next bodyweight circuit is ready in Today.' : 'See your next lift in Today. Your completed sets inform the rotation.';
+      if (session.kind === 'LIFT' && session.equipment !== 'bodyweight' && sets.some(s => s.reps && s.weight > 0)) {
+        const moves = allItems(session).map(({key, sets}) => ({key, sets, id:key, variant:activeVariation(key, links)}));
+        const result = completedResult({moves, effort:session.effort},id,
+          sets.map(s => ({...s, movementId:s.key})),null,today(),historyFor,true);
+        if (result) next = [result.detail, result.next].join(' ');
+      }
+      return { recordId:id, result:{ id, celebration:{...outcome,next} } };
+    });
   },
   // Swap one of today's exercises for another in the same group, and say why.
   //   today   = no lasting effect
@@ -587,13 +720,15 @@ const routes = {
     const { from, to, reason } = body;
     if (!MOVES[from] || !MOVES[to] || from === to || !groupOf(from) || groupOf(from) !== groupOf(to)) throw bad('Swaps stay within the same muscle group.');
     if (!['today', 'dislike', 'pain'].includes(reason)) throw bad('Unknown reason.');
-    if (Object.entries(live.read().draft).some(([id, rows]) =>
-      id.startsWith(from + '-') && [rows].flat().some(row => row.done)))
-      throw bad('Uncheck the completed sets before swapping this exercise.');
     if (benchedMap()[to]) throw bad(`${MOVES[to].name} is resting an injury.`);
-    db.prepare('INSERT INTO swaps (date, from_key, to_key, reason) VALUES (?, ?, ?, ?)').run(today(), from, to, reason);
-    if (reason === 'pain') kv.set('benched', { ...benchedMap(), [from]: addDays(today(), REST_DAYS) });
-    return { ok: true, restUntil: reason === 'pain' ? addDays(today(), REST_DAYS) : null };
+    return atomic(db, () => {
+      const workout = live.replace(from, body);
+      db.prepare('INSERT INTO swaps (date, from_key, to_key, reason) VALUES (?, ?, ?, ?)').run(workout.day, from, to, reason);
+      // "Through" dates are inclusive, counting the day of the swap as day one.
+      const restUntil = reason === 'pain' ? addDays(today(), REST_DAYS - 1) : null;
+      if (restUntil) kv.set('benched', { ...benchedMap(), [from]: restUntil });
+      return { ok: true, restUntil };
+    });
   },
   'POST /api/nudge': async ({ body }) => {
     const n = nudges().find((x) => x.from === body.from && x.reason === body.reason);
@@ -608,23 +743,41 @@ const routes = {
     return { ok: true };
   },
   'POST /api/benched/clear': async ({ body }) => { const b = benchedMap(); delete b[body.key]; kv.set('benched', b); return { ok: true }; },
-  'GET /api/history': async () => ({ sessions: history() }),
-  'POST /api/sessions/delete': async ({ body }) => {
-    db.prepare('DELETE FROM sessions WHERE id = ?').run(Number(body.id));
-    if (kv.get('tonal_handoff')?.result?.id === Number(body.id)) kv.set('tonal_handoff',null);
+  'GET /api/history': async ({query}) => history(query.before),
+  'GET /api/shots': async ({query}) => {
+    const { rows: shots, next } = earlierEntries('shots', 12, query.before);
+    return { shots, next };
+  },
+  'POST /api/sessions/delete': async ({ body }) => atomic(db, () => {
+    const id = Number(body.id);
+    db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+    receipts.forget('workout', id);
+    const card = kv.get('tonal_handoff');
+    if (card?.result?.id === id) kv.set('tonal_handoff', null);
+    else if (card?.reviewId === id) kv.set('tonal_handoff', {...card, reviewId: null});
     return {ok:true};
-  },
-  'POST /api/shots': async ({ body }) => {
+  }),
+  'POST /api/shots': async ({ body }) => receipts.save('shot', body, () => {
     const date = body.date ?? today();
-    const kind = String(body.kind || '').trim().slice(0, 40);
-    if (!validDate(date) || !kind) throw bad('A shot needs a date and a type.');
-    db.prepare('INSERT INTO shots (date, kind, dose, note) VALUES (?, ?, ?, ?)').run(date, kind, String(body.dose || '').slice(0, 60), String(body.note || '').slice(0, 300));
-    return { ok: true };
-  },
-  'POST /api/shots/delete': async ({ body }) => { db.prepare('DELETE FROM shots WHERE id = ?').run(Number(body.id)); return { ok: true }; },
+    const kind = limitText(String(body.kind || '').trim(), 40);
+    if (!kind || !validDate(date) || date > today()) throw bad('Choose a type and a valid date on or before today.');
+    const id = nextEntryId();
+    db.prepare('INSERT INTO shots (id, date, kind, dose, note) VALUES (?, ?, ?, ?, ?)').run(
+      id, date, kind, limitText(String(body.dose || ''), 60), limitText(String(body.note || ''), 300));
+    shotsChanged();
+    return { recordId:id, result:{ok:true} };
+  }),
+  'POST /api/shots/delete': async ({body}) => atomic(db, () => {
+    const id = Number(body.id);
+    if (db.prepare('DELETE FROM shots WHERE id = ?').run(id).changes) shotsChanged();
+    receipts.forget('shot', id);
+    return {ok:true};
+  }),
   'POST /api/settings/ha': async ({ body }) => {
     if (ha.viaSsh) throw bad('Configure preview sensor IDs in the launcher.');
-    ha.setEntities(body || {});
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('Check the sensor settings.');
+    try { ha.setEntities(body); }
+    catch (error) { if (error instanceof TypeError) throw bad(error.message); throw error; }
     return { ok: true };
   },
   'POST /api/ha/refresh': async () => { await ha.body(0); return { ok: true }; },
@@ -689,16 +842,17 @@ const routes = {
 // own login cookie. Nothing here writes, and secrets (Tonal tokens, passwords) are never returned.
 const dateRange = (q) => {
   const from = q.from ?? '0000-01-01', to = q.to ?? '9999-12-31';
-  if ((q.from && !validDate(from)) || (q.to && !validDate(to))) throw bad('from and to must be YYYY-MM-DD.');
+  if (!validDate(from) || !validDate(to)) throw bad('Use real calendar dates in YYYY-MM-DD format.');
+  if (from > to) throw bad('The start date must be on or before the end date.');
   return [from, to];
 };
 const limitOf = (q, def, max) => { const n = q.limit === undefined ? def : Number(q.limit); if (!Number.isInteger(n) || n < 1) throw bad('limit must be a positive whole number.'); return Math.min(n, max); };
-const groupLabel = (key) => groupOf(key)?.label ?? null;
+const groupLabel = (key) => Object.hasOwn(BODY_AREAS, key) ? BODY_AREAS[key] : groupOf(key)?.label ?? null;
 
-function apiSessions(q) {
+function apiSessions(q, limit = limitOf(q, 100, 5000)) {
   const [from, to] = dateRange(q);
-  const rows = db.prepare('SELECT id, date, kind, effort, minutes, source, title, duration_s, volume, notes, tonal_id, created_at FROM sessions WHERE date BETWEEN ? AND ? ORDER BY date DESC, id DESC LIMIT ?').all(from, to, limitOf(q, 100, 5000));
-  const sets = db.prepare('SELECT idx, key, name, weight, reps, mode FROM sets WHERE session_id = ? ORDER BY idx');
+  const rows = db.prepare('SELECT id, date, kind, effort, minutes, source, title, duration_s, volume, notes, tonal_id, created_at FROM sessions WHERE date BETWEEN ? AND ? ORDER BY date DESC, id DESC LIMIT ?').all(from, to, limit);
+  const sets = db.prepare('SELECT idx, key, name, weight, reps, mode FROM recorded_sets WHERE session_id = ? ORDER BY idx');
   return rows.map((r) => ({ ...r, sets: sets.all(r.id).map((t) => ({ set: t.idx + 1, move: t.key, name: t.name, group: t.key ? groupLabel(t.key) : null, weight_lb: t.weight, reps: t.reps, mode: t.mode })) }));
 }
 
@@ -706,7 +860,7 @@ function apiSets(q) {
   const [from, to] = dateRange(q);
   if (q.move && !MOVES[q.move] && !bodyMoves[q.move]) throw bad(`Unknown move: ${q.move}`);
   return db.prepare(`SELECT s.date, s.id AS session_id, s.kind, s.effort, s.source, t.idx + 1 AS "set", t.key AS move, t.name, t.weight AS weight_lb, t.reps, t.mode
-    FROM sets t JOIN sessions s ON s.id = t.session_id WHERE s.date BETWEEN ? AND ? AND (? IS NULL OR t.key = ?) ORDER BY s.date DESC, s.id DESC, t.idx LIMIT ?`)
+    FROM recorded_sets t JOIN sessions s ON s.id = t.session_id WHERE s.date BETWEEN ? AND ? AND (? IS NULL OR t.key = ?) ORDER BY s.date DESC, s.id DESC, t.idx LIMIT ?`)
     .all(from, to, q.move ?? null, q.move ?? null, limitOf(q, 1000, 50000));
 }
 
@@ -716,7 +870,7 @@ function apiLifts() {
   const best = Object.fromEntries(db.prepare('SELECT key, variant, MAX(weight) AS w, COUNT(DISTINCT session_id) AS n FROM sets WHERE key IS NOT NULL AND weight IS NOT NULL AND reps IS NOT NULL GROUP BY key, variant').all().filter(r => r.variant === activeVariation(r.key)).map(r => [r.key, r]));
   return Object.entries(MOVES).filter(([key]) => groupOf(key) || key === 'revcrunch' || key === 'pallof').map(([key, mv]) => {
     const history = historyFor(key);
-    const plan = mv.reps ? progress({ reps: mv.reps, sets: 3, step: mv.step }, history, today()) : null;
+    const plan = nextWeight(key, history);
     return {
       move: key, name: mv.name, group: groupLabel(key), main_lift: Object.values(PATTERNS).includes(groupOf(key)),
       bench: mv.bench ?? null, tonal_mode: mv.mode ?? null, rep_range: mv.reps ?? null,
@@ -728,15 +882,20 @@ function apiLifts() {
   });
 }
 
+function apiWeek(start) {
+  const w = weekInfo(start);
+  const vol = db.prepare(`SELECT COALESCE(SUM(t.weight * t.reps), 0) AS v, COUNT(t.id) AS n
+    FROM recorded_sets t JOIN sessions s ON s.id = t.session_id
+    WHERE s.date BETWEEN ? AND ? AND t.reps > 0 AND t.mode IS NOT 'aero'`).get(start, addDays(start, 6));
+  const {minutes, plannedMinutes, recordedSeconds} = trainingTime(w.sessions);
+  return { week_start: start, sessions: w.done, lifts: w.lifts, aero: w.aero,
+    sets_logged: vol.n, volume_lb: Math.round(vol.v), minutes,
+    planned_minutes: plannedMinutes, recorded_seconds: recordedSeconds };
+}
+
 function apiWeeks(q) {
-  const n = limitOf(q, 12, 520);
-  const out = [];
-  for (let i = 0, start = weekStart(today()); i < n; i++, start = addDays(start, -7)) {
-    const w = weekInfo(start);
-    const vol = db.prepare('SELECT COALESCE(SUM(t.weight * t.reps), 0) AS v, COUNT(t.id) AS n FROM sets t JOIN sessions s ON s.id = t.session_id WHERE s.date BETWEEN ? AND ? AND t.weight IS NOT NULL AND t.reps IS NOT NULL').get(start, addDays(start, 6));
-    out.push({ week_start: start, sessions: w.done, lifts: w.lifts, aero: w.aero, sets_logged: vol.n, volume_lb: Math.round(vol.v), minutes: w.sessions.reduce((a, x) => a + (x.minutes || 0), 0) });
-  }
-  return out;
+  const start = weekStart(today());
+  return Array.from({length: limitOf(q, 12, 520)}, (_, i) => apiWeek(addDays(start, -7 * i)));
 }
 
 function apiSummary() {
@@ -752,15 +911,18 @@ function apiSummary() {
   };
 }
 
-const apiSwaps = (q) => { const [from, to] = dateRange(q); return db.prepare('SELECT date, from_key AS "from", to_key AS "to", reason FROM swaps WHERE date BETWEEN ? AND ? ORDER BY date DESC, id DESC LIMIT ?').all(from, to, limitOf(q, 500, 5000)); };
-const apiShots = (q) => { const [from, to] = dateRange(q); return db.prepare('SELECT date, kind, dose, note FROM shots WHERE date BETWEEN ? AND ? ORDER BY date DESC, id DESC LIMIT ?').all(from, to, limitOf(q, 500, 5000)); };
+const apiSwaps = (q, limit = limitOf(q, 500, 5000)) => { const [from, to] = dateRange(q); return db.prepare('SELECT date, from_key AS "from", to_key AS "to", reason FROM swaps WHERE date BETWEEN ? AND ? ORDER BY date DESC, id DESC LIMIT ?').all(from, to, limit); };
+const apiShots = (q, limit = limitOf(q, 500, 5000)) => { const [from, to] = dateRange(q); return db.prepare('SELECT date, kind, dose, note FROM shots WHERE date BETWEEN ? AND ? ORDER BY date DESC, id DESC LIMIT ?').all(from, to, limit); };
 const apiPrefs = () => ({ preferences: getPrefs(), resting_injuries: benchedMap(), tonal_movement_matches: moveMap(), home_assistant_entities: ha.entities() });
 async function apiBody() {
   let body = null, error = null, strength = null;
   try { body = await ha.body(); } catch (e) { error = e.message; }
   if (tonal.configured()) try { strength = await tonal.strength(); } catch {}
   const { at, errors, ouraHistory, ...metrics } = body || {};
-  return { recovery: recovery(body), home_assistant: ha.configured() ? { read_at: at ? new Date(at).toISOString() : null, metrics, errors: error ? [error] : errors || [] } : null, tonal_strength_score: strength };
+  // Use shared training history for the recommendation. The detailed load
+  // report, including its zone fields, belongs only to the paired dashboard.
+  const shared = recoveryPlan(body, insights(today(), false, false).load);
+  return { recovery: { ...shared, load: null }, home_assistant: ha.configured() ? { read_at: at ? new Date(at).toISOString() : null, metrics, errors: error ? [error] : errors || [] } : null, tonal_strength_score: strength };
 }
 
 const csvCell = (v) => (v === null || v === undefined ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
@@ -769,22 +931,25 @@ const toCsv = (rows) => (rows.length ? [Object.keys(rows[0]).join(','), ...rows.
 const API_DOCS = {
   'GET /api/v1': 'This index.',
   'GET /api/v1/summary': 'Where things stand today: days since last session, this week, each muscle group\'s clock. Good for Home Assistant sensors.',
-  'GET /api/v1/today?minutes=20|45|60': 'The session the app would prescribe right now, with weights. Optional: kind=LIFT|AERO, effort=easy|normal|push.',
+  'GET /api/v1/today?minutes=20|45|60': 'Training suggestion with weights. Defaults to the preferred time adjusted for shared recovery data. Excludes Health zones. Optional kind=LIFT|AERO and effort=easy|normal|push.',
   'GET /api/v1/sessions?from=&to=&limit=': 'Workouts, newest first, each with its sets.',
   'GET /api/v1/sets?move=&from=&to=&limit=&format=csv': 'Every logged set as flat rows. format=csv for spreadsheets.',
   'GET /api/v1/lifts': 'One row per exercise: preference, last trained, heaviest, last working sets, next prescribed weight and why.',
-  'GET /api/v1/weeks?limit=': 'Per-week totals: sessions, sets, volume, minutes.',
+  'GET /api/v1/weeks?limit=': 'Weekly sessions, sets and volume. Minutes combine recorded_seconds (rounded once) and planned_minutes for untimed workouts.',
   'GET /api/v1/body': 'Latest Home Assistant readings (weight, body fat, Oura) and Tonal strength score.',
   'GET /api/v1/swaps?from=&to=': 'Every exercise swap and its reason.',
   'GET /api/v1/shots?from=&to=': 'The TRT / GLP-1 dose log.',
   'GET /api/v1/settings': 'Exercise preferences, resting injuries, Tonal movement matches, Home Assistant entity IDs.',
-  'GET /api/v1/export': 'Everything above in one JSON document. Use it for backups.',
+  'GET /api/v1/export': 'All sessions with sets, active weeks, swaps and shots, plus the summary, lifts, settings and current body readings.',
 };
 
 Object.assign(routes, {
   'GET /api/v1': async () => ({ name: 'Lock In data API', read_only: true, auth: 'Authorization: Bearer <API_TOKEN>', dates: 'YYYY-MM-DD, server local time', weights: 'pounds', endpoints: API_DOCS }),
   'GET /api/v1/summary': async () => apiSummary(),
-  'GET /api/v1/today': async ({ query }) => { const { kind, minutes, effort } = parseSession({ minutes: 45, ...query }); return withHints(await prescribe(minutes, kind, effort, false)); },
+  'GET /api/v1/today': async ({ query }) => {
+    const { kind, minutes, effort } = parseSession({ minutes: 45, ...query });
+    return withHints(await prescribe(query.minutes == null ? null : minutes, kind, effort, false));
+  },
   'GET /api/v1/sessions': async ({ query }) => ({ sessions: apiSessions(query) }),
   'GET /api/v1/sets': async ({ query }) => (query.format === 'csv' ? { csv: toCsv(apiSets(query)) } : { sets: apiSets(query) }),
   'GET /api/v1/lifts': async () => ({ lifts: apiLifts() }),
@@ -793,10 +958,17 @@ Object.assign(routes, {
   'GET /api/v1/swaps': async ({ query }) => ({ swaps: apiSwaps(query) }),
   'GET /api/v1/shots': async ({ query }) => ({ shots: apiShots(query) }),
   'GET /api/v1/settings': async () => apiPrefs(),
-  'GET /api/v1/export': async () => ({
-    exported_at: new Date().toISOString(), summary: apiSummary(), sessions: apiSessions({ limit: 5000 }), lifts: apiLifts(), weeks: apiWeeks({ limit: 520 }).filter((w) => w.sessions),
-    swaps: apiSwaps({ limit: 5000 }), shots: apiShots({ limit: 5000 }), settings: apiPrefs(), body: await apiBody(),
-  }),
+  'GET /api/v1/export': async () => {
+    // SQLite LIMIT -1 means all rows. List routes keep their own validated limits.
+    const allRows = -1;
+    const sessions = apiSessions({}, allRows);
+    const activeWeeks = new Set(sessions.map(s => weekStart(s.date)));
+    return {
+      exported_at: new Date().toISOString(), summary: apiSummary(), sessions,
+      lifts: apiLifts(), weeks: Array.from(activeWeeks, apiWeek),
+      swaps: apiSwaps({}, allRows), shots: apiShots({}, allRows), settings: apiPrefs(), body: await apiBody(),
+    };
+  },
 });
 
 // Keep each dated night through recorder purges, even when nobody opens the app.
@@ -853,6 +1025,8 @@ function send(res, status, data, headers = {}) {
 }
 
 async function readJson(req, strict = false) {
+  // Decode a character only once all of its bytes have arrived.
+  req.setEncoding('utf8');
   let raw = '';
   for await (const chunk of req) { raw += chunk; if (raw.length > 200_000) throw new HttpError(413, 'Request too large.'); }
   if (!raw && !strict) return {};
@@ -921,7 +1095,7 @@ const handle = async (req, res) => {
         return send(res,415,{error:'Send a JSON object.'});
       const body = req.method === 'POST' ? await readJson(req, healthWrite) : {};
       const result = await handler({ query: Object.fromEntries(url.searchParams), body });
-      if (req.method === 'POST' && !healthWrite && !['/api/live','/api/log','/api/tonal/connect','/api/profile','/api/tonal/push','/api/tonal/dismiss','/api/tonal/sync','/api/ha/refresh'].includes(url.pathname)) live.touch();
+      if (req.method === 'POST' && !healthWrite && !['/api/live','/api/log','/api/swap','/api/shots','/api/shots/delete','/api/tonal/connect','/api/profile','/api/tonal/push','/api/tonal/dismiss','/api/tonal/sync','/api/ha/refresh'].includes(url.pathname)) live.touch();
       if (result && typeof result.csv === 'string' && Object.keys(result).length === 1) return send(res, 200, result.csv, { 'Content-Type': 'text/csv; charset=utf-8' });
       return send(res, 200, result);
     }

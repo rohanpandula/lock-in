@@ -20,6 +20,24 @@ const primary = (label, onclick, glyph='arrow') => h('button', {class:'btn prima
 const secondary = (text, onclick) => h('button', {class:'quiet-action',type:'button',onclick},text);
 const note = text => h('p',{class:'small dim'},text);
 
+// Pairing and profile writes can finish after a navigation. Protect the
+// submitted choices until the server answers. A local download can be left.
+function pending(scope, submit, message) {
+  const enabled = [...scope.querySelectorAll('input:enabled,select:enabled,button:enabled')];
+  const nodes = [...submit.childNodes];
+  const progress = h('span',{role:'status',class:'visually-hidden'},message);
+  scope.before(progress);
+  scope.setAttribute('aria-busy','true');
+  enabled.forEach(field => { field.disabled = true; });
+  submit.textContent = message;
+  return () => {
+    progress.remove();
+    scope.removeAttribute('aria-busy');
+    enabled.forEach(field => { field.disabled = false; });
+    submit.replaceChildren(...nodes);
+  };
+}
+
 export function profileForm(initial, save, label='Save preferences') {
   const field = (text, key, options) => h('label',{class:'field'},h('span',{},text),
     h('select',{name:key}, Object.entries(options).map(([value,title]) =>
@@ -28,13 +46,15 @@ export function profileForm(initial, save, label='Save preferences') {
   const submit = primary(label);
   const form = h('form', {class:'profile-form', onsubmit:async e => {
     e.preventDefault();
+    if (submit.disabled) return;
     const body = Object.fromEntries(new FormData(form));
     body.minutes = Number(body.minutes);
-    submit.disabled = true;
+    const dialog = form.closest('[role=dialog]');
+    const restore = pending(dialog || form, submit, dialog ? 'Saving preferences…' : 'Loading plan…');
     issue.textContent = '';
-    try { await save(body); }
+    try { await save(body, form); }
     catch (err) { issue.textContent = err.message; }
-    finally { submit.disabled = false; }
+    finally { restore(); }
   }},field('Main goal','goal',goals),field('Experience','experience',levels),
   field('Usual workout','minutes',{20:'20 minutes',45:'45 minutes',60:'60 minutes'}),
   field('Equipment','equipment',gear),issue,submit);
@@ -75,7 +95,7 @@ function stepper(weight, value) {
   const input = h('input',{type:'number',inputmode:weight?'decimal':'numeric',step:weight?0.5:1,
     id:weight?'pounds':'reps',min:weight?0:1,max:weight?1000:500,value,required:true,'aria-describedby':'practice-issue'});
   const step = n => h('button',{type:'button','aria-label':(n<0?'Decrease ':'Increase ')+label,onclick:() => {
-    input.value = Math.max(+input.min,Math.min(+input.max,(input.valueAsNumber || 0)+n));
+    input.value = Math.max(+input.min,Math.min(+input.max,(input.valueAsNumber || 0)+n*Number(input.step)));
   }},n<0?'−':'+');
   return h('div',{},h('label',{class:'eyebrow',for:input.id},label), h('div',{class:'stepper'},step(-1),input,step(1)));
 }
@@ -116,9 +136,17 @@ export function onboarding(view, {code, login, local, existing=false, returnToLo
         choice('sample-detail','Try a sample workout','Practice two sets without saving anything.',()=>start()))
     ],'welcome-start');
   }
-  async function resume() {
-    try { await local(); }
-    catch(err) { view.querySelector('.intro-content').append(h('p',{class:'warn small',role:'alert'},err.message)); }
+  async function resume(event) {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    const notice = h('p',{class:'small dim',role:'status'},'Opening browser log…');
+    const panel = button.closest('.intro-content');
+    panel.querySelector('[role=status]')?.remove();
+    panel.append(notice);
+    button.disabled=true;
+    try { await local(undefined,button); }
+    catch(err) { notice.className='warn small'; notice.textContent=err.message; }
+    finally { button.disabled=false; }
   }
   function start(restore) {
     const plan = samples[minutes];
@@ -224,7 +252,7 @@ export function onboarding(view, {code, login, local, existing=false, returnToLo
     const submit = primary(preset?'Confirm pairing':'Pair device');
     const help = h('details',{class:'pair-help'},h('summary',{},'Where do I get a code?',icon('down')),
       h('p',{},h('strong',{},'Your existing log'), 'On a paired device, open Setup → Paired devices → Get pairing code. Request another if yours expires.'),
-      h('p',{},h('strong',{},'Your first device'), 'Ask your server owner for a code for your log. If you host Lock In on your Mac, open Pair Lock In.command.'),
+      h('p',{},h('strong',{},'Your first device'), 'Ask your server owner for a code for your log. If you host Lock In, run ', h('code',{},'node --env-file=.env src/pairing.js'), ' from the app folder on your server.'),
       h('p',{},h('strong',{},'Joining a friend’s server'), 'Ask them to choose Invite someone in Setup. Their device code would open their own history.'));
     display(null,[
       back(returnToLog?'Return to log':'Back',()=>previous()),
@@ -235,11 +263,13 @@ export function onboarding(view, {code, login, local, existing=false, returnToLo
       help,
       h('form',{class:'stack',onsubmit:async e=>{
         e.preventDefault();
-        submit.disabled=true;
+        if (submit.disabled) return;
+        const restore = pending(submit.closest('.stage'), submit, 'Pairing…');
         error.textContent='';
         try { await login({code:digits.value,name:name.value.trim()}); }
-        catch (err) { error.textContent=err.message; digits.select(); }
-        finally { submit.disabled=false; }
+        catch (err) { error.textContent=err.message; }
+        finally { restore(); }
+        if (error.textContent && digits.isConnected) { digits.focus(); digits.select(); }
       }},h('label',{class:'field'},h('span',{},'One-time code'),digits),
       h('label',{class:'field'},h('span',{},'Device name'),name),
       h('p',{class:'notice small'},'Pair only with your own log or a personal invite. This device can see and edit that log.',

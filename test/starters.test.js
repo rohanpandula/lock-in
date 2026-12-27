@@ -13,7 +13,12 @@ test('phone and browser share the current starter catalog and respect available 
     if (plan.equipment === 'noBench') for (const it of allItems(plan)) {
       assert.ok(!it.bench && !it.alts?.some(a=>MOVES[a.key].bench));
     }
-    if (plan.equipment === 'bodyweight') assert.ok(allItems(plan).every(it=>it.key.startsWith('bw')));
+    if (plan.equipment === 'bodyweight') {
+      assert.ok(allItems(plan).every(it=>it.key.startsWith('bw')));
+      // 54 seconds per move, 3 minutes to warm up, no rest after the last round.
+      const estimates = {20:[19,13],45:[43,33],60:[54,41]};
+      assert.equal(plan.est, estimates[plan.minutes][plan.effort === 'easy' ? 1 : 0]);
+    }
   }
 });
 

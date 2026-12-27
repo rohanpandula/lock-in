@@ -10,6 +10,21 @@ extension Color {
 }
 
 extension View {
+    // Dismiss through one path, after SwiftUI finishes updating the alert.
+    // A newer error must survive the previous alert closing.
+    func warningAlert(_ title: LocalizedStringKey, message: Binding<String?>, visible: Bool = true) -> some View {
+        let current = message.wrappedValue
+        let shown = Binding(get: { visible && current != nil }, set: { showing in
+            guard !showing, visible, let current else { return }
+            Task { @MainActor in
+                if message.wrappedValue == current { message.wrappedValue = nil }
+            }
+        })
+        return alert(title, isPresented: shown) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(current ?? "") }
+    }
+
     func trainingCard() -> some View {
         padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.panel, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
@@ -36,7 +51,7 @@ struct Wordmark: View {
         HStack(spacing: 9) {
             Image(systemName: "dumbbell.fill").foregroundStyle(Color.lime)
             Text("Lock In").fontWeight(.bold).tracking(-0.7)
-        }.font(.title3).accessibilityElement(children: .combine)
+        }.font(.title3).fixedSize().accessibilityElement(children: .combine)
     }
 }
 
@@ -49,9 +64,21 @@ private struct Root: View {
 
     var body: some View {
         Group {
-            if store.paired {
+            if store.paired && store.draftUnavailable {
+                ContentUnavailableView {
+                    Label("Can’t open saved workout", systemImage: "lock.doc")
+                } description: {
+                    Text("Lock In couldn’t open your unsynced workout. Unlock this device and try again. Your saved log hasn’t changed.")
+                } actions: {
+                    Button("Try again") { Task { await store.activate() } }.buttonStyle(.borderedProminent)
+                    Button("Discard local edits", role: .destructive) { discard = true }
+                        .frame(minHeight: 44)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.ink)
+            } else if store.paired {
                 TabView(selection: $tab) {
-                    NavigationStack { TodayScreen() }
+                    NavigationStack { TodayScreen(openHistory: { tab = 1 }) }
                         .tabItem { Label("Today", systemImage: "calendar") }.tag(0)
                     NavigationStack { HistoryScreen() }
                         .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }.tag(1)
@@ -73,8 +100,19 @@ private struct Root: View {
         .sheet(isPresented: Binding(get: { reminders.showReview && store.paired && store.dashboard?.coach != nil && !store.tracking },
                                     set: { reminders.showReview = $0 })) {
             if let week = store.dashboard?.coach {
-                ScrollView { WeeklyCoach(week: week, expand: true).padding() }
-                    .background(Color.ink).presentationDragIndicator(.visible)
+                NavigationStack {
+                    ScrollView { WeeklyCoach(week: week, standalone: true).padding() }
+                        .background(Color.ink)
+                        .navigationTitle("Weekly review")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { reminders.showReview = false }
+                            }
+                        }
+                }
+                .presentationDetents(week.sessions == 0 ? [.medium, .large] : [.large])
+                .presentationDragIndicator(.visible)
             }
         }
         .onOpenURL { url in
@@ -88,12 +126,13 @@ private struct Root: View {
         .environmentObject(store)
         .tint(Color.lime)
         .preferredColorScheme(.dark)
-        .alert("Lock In", isPresented: Binding(get: { store.warning != nil }, set: { if !$0 { store.warning = nil } })) {
-            Button("OK") { store.warning = nil }
-        } message: { Text(store.warning ?? "") }
+        .warningAlert("Lock In", message: $store.warning, visible: !store.sessionPresented)
         .alert("Load the server workout?", isPresented: $discard) {
             Button("Keep this draft", role: .cancel) {}
-            Button("Discard local edits", role: .destructive) { Task { await store.discardDraft() } }
+            Button("Discard local edits", role: .destructive) {
+                tab = 0
+                Task { await store.discardDraft() }
+            }
         } message: { Text("This replaces unsynced changes on this device with the latest saved version.") }
     }
 

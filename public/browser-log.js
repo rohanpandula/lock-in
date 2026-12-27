@@ -1,5 +1,7 @@
 // A single browser log, independent of every server profile. No cookies, user
 // data or API calls are sent to the server when working in this log.
+import { currentDraft, hasDraft } from './draft.js?v=20261227';
+
 const logKey = 'lk:browser:v1';
 const selectedKey = 'lk:browser:active';
 export function hasBrowserLog() {
@@ -11,9 +13,12 @@ export function browserMode() {
 export function leaveBrowserLog() {
   try { localStorage.removeItem(selectedKey); } catch {}
 }
+function store(key, value) {
+  try { localStorage.setItem(key, value); }
+  catch { throw new Error('Could not save in this browser. Allow site storage and check available space before retrying.'); }
+}
 function save(log) {
-  try { localStorage.setItem(logKey,JSON.stringify(log)); }
-  catch { throw new Error('Could not save in this browser. Check available storage and allow site data before retrying.'); }
+  store(logKey, JSON.stringify(log));
 }
 function read() {
   try {
@@ -88,8 +93,8 @@ function record(log,session,body) {
     if (oldBest>0 && current>oldBest) records.push(move.name+' · '+current+(field==='reps'?' reps':' lb'));
   }
   const {kind,minutes,effort,title} = session;
-  log.sessions.unshift({id:log.revision+1, date:body.day, kind, minutes, effort, title, volume, moves});
-  log.draft={}; log.plan=null;
+  log.sessions.unshift({id:log.revision+1, date:body.day, kind, minutes, effort, title, volume, moves, notes:body.notes ?? log.notes ?? ''});
+  log.draft={}; log.plan=null; log.notes='';
   const next = nextPlan(log);
   return {celebration:{sets:body.sets.filter(t=>t.mode!=='aero').length, volume,records,
     next:(next.kind==='AERO'?'Aero intervals':log.profile.equipment==='bodyweight'?'Bodyweight circuit':'Strength training')+' · '+next.minutes+' min'}};
@@ -105,19 +110,25 @@ function profileInfo(log) {
     recap:{workouts:sessions.length,sets,activeWeeks:weeks.size,highlights,next:'Open Today to see your next '+log.profile.minutes+' minute plan.'}};
 }
 
-export async function browserLog(profile) {
+export async function browserLog(profile, current = () => true) {
   const res = await fetch('/Starters.json',{credentials:'omit'});
   if (!res.ok) throw new Error('Unable to load starter plans. Check your connection and retry.');
   const templates = await res.json();
-  if (!hasBrowserLog() && profile) save({profile:{...profile,completed:true},revision:0,sessions:[],draft:{},plan:null});
-  read();
-  try { localStorage.setItem(selectedKey,'yes'); }
-  catch { throw new Error('Allow site storage to keep a browser log.'); }
+  // Back and practice are available while downloading. Only the original
+  // screen can commit this choice once the plans are ready.
+  if (!current()) return null;
+  if (profile && hasBrowserLog()) throw new Error('Another tab already set up your browser log. Reload to open it.');
+  if (!profile) read();
+  store(selectedKey, 'yes');
+  if (profile) {
+    try { save({profile:{...profile,completed:true},revision:0,sessions:[],draft:{},plan:null}); }
+    catch (err) { leaveBrowserLog(); throw err; }
+  }
   return function localRequest(path,body) {
     const log=read(), today=calendarDay();
     const [endpoint,query]=path.split('?');
-    if (log.day!==today) { log.day=today; log.draft={}; log.plan=null; }
-    const live = () => ({day:today,revision:log.revision,draft:log.draft,plan:log.plan});
+    if (!currentDraft(log,today)) { log.day=today; log.draft={}; log.plan=null; log.notes=''; }
+    const live = () => ({day:log.day,update:today,revision:log.revision,draft:log.draft,plan:log.plan,notes:log.notes || ''});
     if (body===undefined) {
       switch(endpoint) {
         case '/api/profile': return profileInfo(log);
@@ -133,16 +144,17 @@ export async function browserLog(profile) {
         }
       }
     } else {
-      if (['/api/live','/api/log'].includes(endpoint) && (body.day!==today||body.revision!==log.revision))
+      if (['/api/live','/api/log'].includes(endpoint) && (body.day!==log.day||body.revision!==log.revision))
         throw Object.assign(new Error('Workout changed. Reload this tab before editing.'),{status:409});
       let result;
       switch(endpoint) {
         case '/api/live':
-          log.draft=body.draft; log.plan=body.plan;
+          log.draft=body.draft; log.plan=body.plan; log.notes=body.notes || '';
+          if (hasDraft(log)) log.editedAt=Date.now();
           break;
         case '/api/profile':
-          if (Object.values(log.draft).flat().some(r=>r.w||r.r||r.done)) throw new Error('Finish your current workout before changing preferences.');
-          log.profile={...body,completed:true}; log.draft={}; log.plan=null;
+          if (hasDraft(log)) throw new Error('Finish your current workout before changing preferences.');
+          log.profile={...body,completed:true}; log.draft={}; log.plan=null; log.notes='';
           result=profileInfo(log);
           break;
         case '/api/log':
@@ -154,6 +166,7 @@ export async function browserLog(profile) {
           break;
         default: throw new Error('Unavailable in the browser log.');
       }
+      if (!hasDraft(log)) { log.day=today; delete log.editedAt; }
       log.revision++;
       save(log);
       return result || live();

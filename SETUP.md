@@ -36,6 +36,12 @@ docker compose exec lockin node src/pairing.js
 - Store secrets only on the server. Protect the entire data volume and its backups. SQLite contains personal data and unencrypted Tonal session tokens. Back up with SQLite’s online backup API or stop the service before copying the volume.
 - Keep one running server per database. Point every client to that server. GitHub stores code and example screens only. In paired mode the browser holds unsent edits in memory until the page is closed. The native app can retry a saved draft on relaunch.
 
+### Continue or correct an entry
+
+- **After midnight** a paired workout or a workout saved in this browser keeps its original date for up to four hours after the latest edit. The draft needs a set, a number or a note. A preview alone expires at midnight. Check the date in Today and the save prompt before logging.
+- **History** starts with your latest 40 sessions. Select **Show earlier workouts** to continue. In **Body**, the latest 12 shots appear first. If you just added an older date, it also appears under **Last added** until you reach its place in the list. Use **Show earlier shots** to continue.
+- **When a page fails to load**, the list stays available. Try the same button again. Before deleting, check the date and details in the confirmation. You can cancel to keep the entry.
+
 ## iPhone, iPhone Duo and iPad
 
 The native SwiftUI app for iOS 17 and later uses the same pairing codes, workout plans and history as the website. On [iPhone Duo](https://developer.apple.com/design/human-interface-guidelines/designing-for-iphone-duo), Today, Training, History, Body, Setup and pairing adapt to the available space. Compact views stack content. On the inner display you can select a workout block in one pane and enter its sets in the other. On iOS 27.1 the system places these panes around an active fold. The app keeps the selected block, entered numbers and clocks outside the resizing panes.
@@ -48,6 +54,7 @@ These previews use sample plans rendered from the SwiftUI components on macOS. S
 - **Training** includes rest and interval timers, per-set checkmarks, weight suggestions and a review before logging. Tap a block to preview its exercises. Choose **Start here on phone** to begin there.
 - **History and Body** show completed sessions and the recovery trend. **Setup** manages devices, exercise preferences, Tonal and Home Assistant.
 - **Sync** keeps the pairing credential in the device Keychain. Unsent sets have a file-protected local copy excluded from backups. The app removes that copy after the server acknowledges it. A conflicting edit requires a choice before the app discards local changes.
+- If you see **Can’t open saved workout**, unlock the device and select **Try again**. The app keeps the unsent file while it waits. **Discard local edits** needs confirmation and permanently removes the unsent copy. Choose **Keep this draft** to cancel.
 
 ### Workout Live Activity
 
@@ -73,7 +80,7 @@ Logging numbers and reading previous sets require device authentication. If the 
 
 ### Watch and Apple Health
 
-Open the companion on a paired Apple Watch running watchOS 10 or later. Start the session on the phone. The Watch reaches the phone for every edit. After a disconnection, tap **Refresh** and check the current set before trying again. Wrist cues run while the Watch app is active. Start **Heart rate** and allow Health access for live pulse and an active monitoring session. The phone drops pulse readings after 20 seconds without an update.
+Open the companion on a paired Apple Watch running watchOS 10 or later. Start the session on the phone. The Watch reaches the phone for every edit. After a disconnection, reopen Lock In on iPhone and tap **Refresh** on the Watch. Check the current set before trying again. Wrist cues run while the Watch app is active. Start **Heart rate** and allow Health access for live pulse and an active monitoring session. The phone drops pulse readings after 20 seconds without an update.
 
 **Save to Health** is a separate choice each workout. Leave it off if Tonal or another app saves your workout. Stopping a live-only session discards the Watch recording. The saved training log on your server is independent.
 
@@ -106,7 +113,7 @@ With Xcode 27.1 or newer signed in and a team configured, run [the Mac installer
 
 Enable automatic signing for all three targets. The app and widget share the group `group.club.roflix.lockin`. The iPhone and Watch apps use HealthKit. For your own deployment, change the shared group in both entitlements and in `WidgetSnapshot.swift` alongside your bundle IDs.
 
-The native app targets the hosted instance by default. Its remote host lives in [ios/Config.xcconfig](ios/Config.xcconfig). When self-hosting elsewhere, update that host, the trusted QR prefix in [FirstRun.swift](ios/LockIn/FirstRun.swift), its test fixtures and the server’s `LOCKIN_PUBLIC_ORIGIN` together. For local priority, add a private, ignored `ios/Local.xcconfig` with these settings and rebuild.
+The native app targets the hosted instance by default. Its remote host lives in [ios/Config.xcconfig](ios/Config.xcconfig). When self-hosting elsewhere, set `WAN_HOST` to the hostname and optional port of your server’s `LOCKIN_PUBLIC_ORIGIN`, then rebuild. For example, `gym.example.org:8843` pairs with `https://gym.example.org:8843`. The app creates and recognizes QR invites for that configured address. Scanning only fills the code. Tap **Pair device** to connect. For local priority, add a private, ignored `ios/Local.xcconfig` with these settings and rebuild.
 
 ```ini
 DEVELOPMENT_TEAM = YOUR_TEAM_ID
@@ -137,11 +144,13 @@ While paired, open **Setup → Connect Tonal** over HTTPS. Use a server you trus
 
 For the original owner, an alternative is to run `docker compose exec -i lockin node src/connect-tonal.js` through a private launcher that supplies your Tonal email and password on **two lines of standard input**. The included [Mac sign-in script](scripts/connect-tonal.command) prompts without echoing the password. It checks the profile and catalog, then saves session tokens. For a server install you can also supply `TONAL_REFRESH_TOKEN` in the server environment.
 
-After a command-line sign-in the scheduler starts the first import within a minute when enabled. Lock In reads your completed Tonal workout history in batches, skips external activities and saves working sets with recorded reps. It checks every three hours by default and uses Tonal’s workout IDs to avoid duplicates. With automatic sync enabled and the last sync successful, it checks every ten minutes from halfway through the planned duration until an hour after the expected finish. History shows the latest 40 sessions. If the workout summary endpoint is unavailable (404 or 405), the older activity feed covers only the 20 most recent activities.
+After a command-line sign-in the scheduler starts the first import within a minute when enabled. Lock In reads your completed Tonal workout history in batches, skips external activities and saves working sets with recorded reps. It checks every three hours by default and uses Tonal’s workout IDs to avoid duplicates. With automatic sync enabled and the last sync successful, it checks every ten minutes from halfway through the planned duration until an hour after the expected finish. If the workout summary endpoint is unavailable (404 or 405), the older activity feed covers only the 20 most recent activities.
 
 Set `TONAL_SYNC_HOURS=0` to disable automatic imports or use **Setup → Sync Tonal now** for an immediate check.
 
 **Today → Review for Tonal → Save to Tonal** creates a template. Open **Custom** on the trainer and select the exact title shown on Today. You can close the app. Saving never starts the trainer, a phone timer or a Live Activity.
+
+If saving is unconfirmed, check **Custom** on Tonal before trying again. Another device can save a workout while your review is open. Check the exact title on Today, even if the plans use the same duration.
 
 Paired devices share the saved title, the result and dismissal. **Check for results** runs an immediate sync. The result appears when a single new activity matches the title, timing and movements. Other imports stay in History. The card stays on Today until you dismiss it or the day changes, with a four-hour window for late sessions. **Back to planning** hides the card across devices and keeps the template and history.
 

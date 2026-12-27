@@ -13,8 +13,11 @@ export function bodyweightPlan(minutes, effort = 'normal') {
     id:key+'-main', key, name, sets, reps:[6,10], rest:60, alts:[], perSide:['bwDog','bwLunge','bwBug'].includes(key),
     target:'Log the reps you completed. No added weight needed.',
   }));
+  // Each pair (or final solo move) has a one-minute rest between rounds.
+  // After the last round the workout opens review immediately.
+  const restMinutes = sets * Math.ceil(n/2) - 1;
   return {title:'Bodyweight circuit', kind:'LIFT', effort, minutes, equipment:'bodyweight',
-    est: Math.round(3 + sets*(0.9*n+Math.ceil(n/2))), benchSetups:0,
+    est: Math.round(3 + sets*0.9*n + restMinutes), benchSetups:0,
     why:'Your equipment setting uses bodyweight moves without a bench or trainer.',
     blocks:Array.from({length:Math.ceil(n/2)},(_,i)=>({superset:i*2+1<n, items:items.slice(i*2,i*2+2)}))};
 }

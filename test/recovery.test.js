@@ -123,3 +123,39 @@ test('a unique personal move can fill a missing Tonal entry without a mapping wo
   assert.equal(resolveMoves([{...mine,name:'Chest Press on Incline'}],{},['incline']).incline,null);
   assert.equal(resolveMoves([mine,{...mine,id:'stock',custom:false}],{},['incline']).incline.id,'stock');
 });
+
+test('changing an Oura entity invalidates both in-flight and cached readings', async t => {
+  const data = new Map();
+  const kv = { get: (key, fallback) => data.get(key) ?? fallback, set: (key, value) => data.set(key, value) };
+  const ha = makeHA({ kv, env: { HA_URL: 'http://test', HA_TOKEN: 'test', HA_ENTITY_READINESS: 'sensor.old' } });
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('/history/')) return Response.json([]);
+    const old = url.endsWith('/sensor.old');
+    if (old) { started.resolve(); await gate.promise; }
+    return Response.json({ state: old ? '40' : '84', last_updated: new Date().toISOString() });
+  });
+  const pending = ha.body();
+  await started.promise;
+  ha.setEntities({ readiness: 'sensor.new' });
+  const fresh = ha.body();
+  gate.resolve();
+  await pending.catch(() => {});
+  assert.equal((await fresh).readiness.value, 84);
+  assert.equal((await ha.body()).readiness.value, 84);
+});
+
+test('a longer rebound restores preferred time and keeps the easy prescription', () => {
+  const kv = { data:{}, get(){ return this.data; }, set(k,v){this.data=v;} };
+  const ouraHistory = ouraBaseline(kv, sensors, series, {}, now);
+  const values = { readiness:fresh(64), sleep:fresh(78), ourahours:fresh(7.5,'h'), ouraHistory };
+  for (const minutes of [60,20,45]) {
+    const r = recovery(values, now, null, minutes);
+    assert.equal(r.rebound,true);
+    const chosen = decideEffort({minutes, rebound:r.rebound, readiness:r.readiness, fatigue:r.reason});
+    assert.equal(chosen.effort, 'easy');
+    assert.equal(r.suggestedMinutes, minutes);
+    assert.equal(recovery({...values,sleep:fresh(45)}, now, null, minutes).suggestedMinutes,20);
+  }
+});

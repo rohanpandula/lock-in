@@ -256,6 +256,10 @@ test('preferences are validated per profile and cannot discard a draft with type
   const recorded = (await api(phone, 'history')).sessions[0].moves[0].sets[0];
   assert.equal(recorded.reps, 8);
   assert.equal(recorded.weight, null);
+  const again = (await api(phone, 'session?minutes=20')).blocks[0].items[0];
+  assert.deepEqual(again.lastPerformed.sets, [{ weight:null, reps:8 }]);
+  assert.equal(again.suggest, undefined);
+  assert.equal(again.last, undefined);
 });
 
 test('personal records compare earlier sets for the same reps and mode inside a single profile', async t => {

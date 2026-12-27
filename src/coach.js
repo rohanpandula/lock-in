@@ -1,11 +1,23 @@
-import { groupOf, MOVES, PATTERNS, TONAL_MUSCLES } from './program.js';
+import { BODY_AREAS, groupOf, MOVES, PATTERNS, TONAL_MUSCLES } from './program.js';
 
 // ISO calendar arithmetic on date-only values. Caller chooses the server's local day.
 const shift = (date, n) => new Date(Date.parse(date) + n * 86400000).toISOString().slice(0, 10);
 const sum = values => values.reduce((total, n) => total + n, 0);
 const inWeek = (day, start, end) => day >= start && day <= end;
 
+// A reconciled workout retains its plan length for progression. Count the
+// trainer recording once. Untimed work contributes only to the plan budget.
+export function trainingTime(sessions) {
+  let plannedMinutes = 0, recordedSeconds = 0;
+  for (const session of sessions) {
+    if (session.duration_s > 0) recordedSeconds += session.duration_s;
+    else if (session.minutes > 0) plannedMinutes += session.minutes;
+  }
+  return {plannedMinutes, recordedSeconds, minutes: plannedMinutes + Math.round(recordedSeconds / 60)};
+}
+
 function groups(set, byId) {
+  if (Object.hasOwn(BODY_AREAS, set.key)) return [BODY_AREAS[set.key]];
   if (set.key === 'revcrunch' || set.key === 'pallof') return ['Core'];
   const group = groupOf(set.key);
   if (group) return [group.label === 'Chest isolation' ? 'Chest' : group.label.includes('delts') ? 'Shoulders' : group.label];
@@ -43,7 +55,7 @@ function totals(end, sessions, sets, zones, byId) {
   const aero = week.filter(s => s.kind === 'AERO').length;
   return {
     start, end, sessions: week.length, lifts: week.length - aero, aero,
-    minutes: Math.round(sum(week.map(s => s.duration_s > 0 ? s.duration_s / 60 : s.minutes || 0))),
+    ...trainingTime(week),
     volumeLb: Math.round(volume), muscles: [...muscles].sort(), zoneMinutes, daysWithZones: days.length,
     weightedDays: weightedDays.size, repeated,
     hardMinutes: sum(days.filter(([date]) => date >= yesterday).map(([,z]) => z[3] + z[4])),
@@ -60,7 +72,7 @@ function compare(week, previous) {
   }
   if (hardMinutes >= 25) reasons.push(hardMinutes + ' min in zones 4–5 in the last two days');
   if (repeated.length) reasons.push('Back-to-back lifting days for ' + repeated.join(', ').toLowerCase());
-  return { ...stats, previousVolumeLb: previous.volumeLb, reasons };
+  return { ...stats, weightedDays, previousVolumeLb: previous.volumeLb, reasons };
 }
 
 // Use dated Oura nights only. Never include undated states or a replacement
@@ -89,15 +101,18 @@ function liftingHighlights(sets, week) {
     const delta = +(p.current - p.prior).toFixed(1);
     if (p.prior > 0 && delta > (gains.get(p.key)?.delta ?? 0)) gains.set(p.key, { ...p, delta });
   }
-  return [...gains.values()].sort((a,b) => b.delta - a.delta).slice(0,3).map(p =>
+  const top = [...gains.values()].sort((a,b) => b.delta - a.delta).slice(0,3).map(p =>
     MOVES[p.key].name + (p.custom ? ' (custom)' : '') + ' · ' + p.current + ' lb for ' + p.reps + ' reps, up ' + p.delta + ' lb at the same reps.');
+  return { gains:top, matched:[...peaks.values()].some(p => p.prior > 0 && p.current > 0) };
 }
 
 export function trainingInsights({db, kv, date, zones = {}, entities = {}, weekly = true}) {
   const sunday = shift(date, -new Date(date).getUTCDay());
   const first = shift(weekly ? sunday : date, -13);
   const sessions = db.prepare('SELECT date, kind, minutes, duration_s FROM sessions WHERE date BETWEEN ? AND ?').all(first, date);
-  const sets = db.prepare('SELECT s.date, s.effort, t.key, t.movement_id, t.weight, t.reps, t.mode, t.variant FROM sets t JOIN sessions s ON s.id=t.session_id WHERE s.date BETWEEN ? AND ?').all(first, date);
+  const sets = db.prepare(`SELECT s.date, s.effort, t.key, t.movement_id, t.weight, t.reps, t.mode, t.variant
+    FROM recorded_sets t JOIN sessions s ON s.id=t.session_id
+    WHERE t.mode IS NOT 'aero' AND s.date BETWEEN ? AND ?`).all(first, date);
   const byId = new Map((kv.get('tonal_movements')?.list || []).map(m => [String(m.id),m.muscles]));
   const summarize = end => totals(end, sessions, sets, zones, byId);
   const pair = end => compare(summarize(end), summarize(shift(end,-7)));
@@ -109,12 +124,17 @@ export function trainingInsights({db, kv, date, zones = {}, entities = {}, weekl
   const mean = field => weekMetric(history, entities, field, week.start, week.end);
   const readiness = mean('readiness'), sleepHours = mean('ourahours'), hrv = mean('hrv');
   const highlights = [];
-  const gains = liftingHighlights(sets, week);
+  const current = sunday === date;
+  const upcoming = current ? 'next week' : 'this week';
+  const bodyweight = kv.get('training_profile')?.equipment === 'bodyweight';
+  const {gains,matched} = liftingHighlights(sets, week);
   const missed = Object.values(PATTERNS).map(p => p.label).filter(label => !week.muscles.includes(label));
-  if (!week.sessions) highlights.push('No workouts logged for this week.');
+  if (!week.sessions) highlights.push(current ? 'No workouts logged for this week.' : 'No workouts logged last week.');
   else {
     highlights.push(...gains);
-    if (!gains.length && week.lifts) highlights.push('No heavier sets recorded at matching reps and mode versus the prior week.');
+    if (!bodyweight && !gains.length && week.lifts) highlights.push(matched
+      ? 'No heavier sets recorded at matching reps and mode versus the prior week.'
+      : current ? 'No matching sets from last week to compare.' : 'No matching sets from the week before to compare.');
     if (week.muscles.length) highlights.push(missed.length ? 'Main groups absent from the log · ' + missed.join(', ') : 'All six main muscle groups appear in the log.');
     else highlights.push('No muscle groups identified from the logged sets.');
   }
@@ -134,15 +154,16 @@ export function trainingInsights({db, kv, date, zones = {}, entities = {}, weekl
     const prior = weekMetric(history, entities, field, shift(week.start,-7), shift(week.end,-7), 3);
     if (value == null || prior == null) continue;
     const change = +(value - prior).toFixed(1);
-    trend.push(name + ' ' + (change > 0 ? '+' : '') + change + unit);
+    trend.push(change === 0 ? name + ' unchanged' : name + ' ' + (change > 0 ? '+' : '') + change + unit);
   }
   if (trend.length) highlights.push('Compared with the prior week · ' + trend.join(' · '));
   else if (ours.length) highlights.push('Weekly changes need three dated readings in each week.');
-  const next = week.reasons.length >= 2 ? 'Consider an easier first session next week. Check in with how you feel after warming up.'
+  const next = week.reasons.length >= 2 ? 'Consider an easier ' + (current ? 'first session next week' : 'session this week') + '. Check in with how you feel after warming up.'
     : !week.sessions ? 'Start with a short session and record the sets you complete.'
+    : bodyweight ? 'Keep logging reps. Compare the same exercises ' + upcoming + ' at a steady pace.'
     : week.lifts >= 3 && !week.aero ? 'Consider an Aero session next time you feel rested.'
     : !week.volumeLb && week.lifts ? 'Log reps and resistance on your next lift to track changes in volume.'
     : 'Use Today’s rotation to give recently trained muscles a break.';
-  const coach = { ...week, sunday: sunday === date, readiness, sleepHours, hrv, highlights, next, gains, missed, trend };
+  const coach = { ...week, sunday: current, readiness, sleepHours, hrv, highlights, next, gains, missed, trend };
   return {load, coach};
 }

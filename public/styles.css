@@ -19,7 +19,7 @@ p { margin: 0; }
 .card + .card { margin-top: 10px; }
 .top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 16px; }
 
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; border: 0; background: none; padding: 0; }
 .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 18px; border-radius: 12px; font-weight: 700; background: var(--card2); border: 1px solid var(--line); }
 .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
@@ -39,7 +39,7 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
 .sets { margin-top: 12px; display: grid; gap: 8px; }
 .set { display: grid; grid-template-columns: 22px 1fr 14px 1fr 48px; align-items: center; gap: 8px; }
 .set .n { color: var(--dim); font-size: 14px; text-align: center; }
-.set input, .field input, .field select { width: 100%; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); padding: 0 12px; font-size: 16px; }
+.set input, .field input, .field select, .field textarea { width: 100%; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); padding: 0 12px; font-size: 16px; }
 .set input { text-align: center; font-variant-numeric: tabular-nums; }
 .check { width: 48px; height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); font-size: 18px; color: var(--dim); }
 .check[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
@@ -135,7 +135,14 @@ main[data-tab=today] { max-width:1256px }
 .btn.log { background:none; margin:14px 0; font-size:15px }
 .btn:hover,.square:hover { filter:brightness(1.08) }
 .program { overflow:hidden }
-.program-head { padding:18px 22px }
+.program-head { padding:18px 22px; margin:0 }
+.visually-hidden { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+.movement-target { white-space:nowrap; flex:none; font-variant-numeric:tabular-nums }
+.card h3 { min-width:0; overflow-wrap:anywhere }
+.workout-notes { margin:20px 0 0 }
+.workout-notes textarea { display:block; line-height:1.4; padding:10px 12px; resize:vertical }
+.history-note { white-space:pre-wrap; overflow-wrap:anywhere; margin:10px 0 }
+.pair-help code { overflow-wrap:anywhere }
 .workout>.card { margin:0 0 16px }
 .exercise { border-top:1px solid var(--line); scroll-margin-top:16px; animation:appear .26s ease-out both; animation-delay:calc(var(--i)*32ms) }
 summary { list-style:none; cursor:pointer; min-height:44px }
@@ -295,6 +302,14 @@ details[open]>summary>svg { transform:rotate(180deg) }
 #workout-cue [role=timer] { font-size:24px; font-weight:575; font-variant-numeric:tabular-nums }
 #workout-cue .square { background:var(--card); color:var(--dim) }
 #workout-cue [role=timer]:empty { display:none }
+/* Keep both cue actions available while a transient warning is visible. */
+#view:has(#workout-cue) ~ #toast { bottom:auto; top:calc(env(safe-area-inset-top) + 12px) }
+@media(min-width:768px) {
+  #view:has(#workout-cue) ~ #toast { top:calc(env(safe-area-inset-top) + 84px) }
+}
+@media(max-width:767px) and (max-height:480px) {
+  #view:has(#workout-cue) .sets .check { scroll-margin-bottom:calc(env(safe-area-inset-bottom) + 80px) }
+}
 #view:has(#workout-cue) { padding-bottom:calc(env(safe-area-inset-bottom) + 220px) }
 .review-row { display:flex; align-items:center; justify-content:space-between; gap:10px; width:100%; text-align:left }
 .review-row small { display:block; color:var(--dim); font-size:14px }
