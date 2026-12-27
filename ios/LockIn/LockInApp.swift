@@ -117,7 +117,12 @@ private struct Root: View {
         }
         .onOpenURL { url in
             guard store.paired, url.scheme == "lockin" else { return }
-            if url.host == "today" { tab = 0; return }
+            if url.host == "today" {
+                tab = 0
+                // A restored widget can be behind even when the saved plan is unchanged.
+                WidgetSnapshot.reload()
+                return
+            }
             guard url.host == "workout" else { return }
             tab = 0
             if let active = store.activitySnapshot { store.focusBlock(active.block) }

@@ -62,6 +62,27 @@ struct Workout: Codable {
     }
 }
 
+// A confirmation applies only to the workout and draft the person reviewed.
+// A new prescription can arrive even when the draft revision stays the same.
+struct ReviewedWorkout {
+    let workout: Workout
+    let day: String
+    let revision: Int
+
+    init(_ workout: Workout, live: LiveWorkout) {
+        self.workout = workout
+        day = live.day
+        revision = live.revision
+    }
+
+    func matches(_ current: Workout?, _ live: LiveWorkout?) -> Bool {
+        guard let current, current.plan == workout.plan,
+              live?.revision == revision, live?.day == day else { return false }
+        return current.blocks.map(\.id) == workout.blocks.map(\.id)
+            && current.exercises.map(\.prescription) == workout.exercises.map(\.prescription)
+    }
+}
+
 struct Exercise: Codable, Identifiable {
     let id, name, key: String
     let customName, target, pattern, bench, setup, mode, modeLabel: String?

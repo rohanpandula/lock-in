@@ -88,12 +88,13 @@ struct TodayScreen: View {
     @State private var changing = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var phoneStart: PhoneStart?
+    @State private var startChanged = false
     private var deviceName: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "phone" }
 
-    private struct PhoneStart: Identifiable {
-        let id: String
-        let plan: Plan
+    private struct PhoneStart {
+        let selection: ReviewedWorkout
         let index: Int
+        var firstMove: String { selection.workout.blocks[index].items.first?.displayName ?? selection.workout.title }
     }
 
     var body: some View {
@@ -141,15 +142,30 @@ struct TodayScreen: View {
         .onChange(of: store.resumeWorkout, initial: true) { _, _ in resumeIfRequested() }
         .onChange(of: store.workout != nil) { _, _ in resumeIfRequested() }
         .onChange(of: changing) { _, _ in resumeIfRequested() }
-        .alert(item: $phoneStart) { request in
-            Alert(title: Text("Track this workout on your \(deviceName)?"),
-                  message: Text("Log your sets here. Starting the timer can show a Live Activity on your Lock Screen. Nothing will be sent to Tonal."),
-                  primaryButton: .default(Text("Start \(deviceName) timer")) {
-                      guard let workout = store.workout, workout.plan == request.plan,
-                            workout.blocks.indices.contains(request.index),
-                            workout.blocks[request.index].id == request.id else { return }
-                      start(request.index)
-                  }, secondaryButton: .cancel(Text("Back to plan")))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if startChanged {
+                HStack(spacing: 12) {
+                    Text("Workout changed. Review it before starting the timer.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("OK") { startChanged = false }.frame(minWidth: 44, minHeight: 44)
+                }
+                .font(.callout.weight(.medium)).padding(.horizontal).padding(.vertical, 6)
+                .background(Color.panel)
+            }
+        }
+        .onChange(of: phoneStart.map(isCurrentStart) ?? true) { _, current in
+            if !current { cancelChangedStart() }
+        }
+        .alert("Track \(phoneStart?.selection.workout.title ?? "workout") on your \(deviceName)?",
+               isPresented: Binding(get: { phoneStart != nil }, set: { if !$0 { phoneStart = nil } }),
+               presenting: phoneStart) { request in
+            Button("Start \(deviceName) timer") {
+                guard isCurrentStart(request) else { cancelChangedStart(); return }
+                start(request.index)
+            }
+            Button("Back to plan", role: .cancel) {}
+        } message: { request in
+            Text("Start with \(request.firstMove). The timer can show a Live Activity on your Lock Screen. Nothing will be sent to Tonal.")
         }
         .alert("Replace the current workout on all devices?", isPresented: $changing) {
             Button("Replace workout", role: .destructive) {
@@ -169,13 +185,24 @@ struct TodayScreen: View {
         store.resumeWorkout = false
     }
 
+    private func isCurrentStart(_ request: PhoneStart) -> Bool {
+        store.canReviewTonal && request.selection.matches(store.workout, store.live)
+    }
+
+    private func cancelChangedStart() {
+        phoneStart = nil
+        previewID = nil
+        startChanged = true
+    }
+
     private func track(_ workout: Workout, from block: Int? = nil) {
         let index = block ?? (store.tracking ? store.activeBlock : workout.blocks.firstIndex { block in
             block.items.contains { item in store.live?.rows(for: item).contains { !$0.done } ?? true }
         } ?? 0)
-        guard workout.blocks.indices.contains(index) else { return }
+        guard workout.blocks.indices.contains(index), let live = store.live else { return }
+        startChanged = false
         if store.canReviewTonal {
-            phoneStart = PhoneStart(id: workout.blocks[index].id, plan: workout.plan, index: index)
+            phoneStart = PhoneStart(selection: ReviewedWorkout(workout, live: live), index: index)
         } else {
             start(index)
         }

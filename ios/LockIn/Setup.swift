@@ -325,6 +325,7 @@ private struct PairedDevices: View {
         .background(Color.ink).navigationTitle("Paired devices")
         .task {
             await load()
+            guard store.paired, !Task.isCancelled else { return }
             let log: TrainingLogInfo? = try? await store.api.get("/api/profile")
             owner = log?.owner == true
         }
@@ -350,6 +351,8 @@ private struct PairedDevices: View {
     }
 
     private func load() async {
+        // SwiftUI can restart the task as the disconnected screen disappears.
+        guard store.paired, !Task.isCancelled else { return }
         do {
             let list: [Device] = try await store.api.get("/api/devices")
             guard !Task.isCancelled else { return }
@@ -555,17 +558,12 @@ private struct TonalPreview: Decodable {
 
 struct TonalReview: View {
     private struct Review {
-        let workout: Workout
+        let selection: ReviewedWorkout
         let preview: TonalPreview
-        let revision: Int
-        let day: String
 
         func matches(_ current: Workout?, _ live: LiveWorkout?) -> Bool {
-            guard let current, current.plan == workout.plan, live?.revision == revision, live?.day == day,
-                  Set(preview.items.map(\.key)) == Set(workout.exercises.map(\.key)) else { return false }
-            // A newly prescribed session can change even when the draft is idle.
-            return current.blocks.map(\.id) == workout.blocks.map(\.id)
-                && current.exercises.map(\.prescription) == workout.exercises.map(\.prescription)
+            selection.matches(current, live)
+                && Set(preview.items.map(\.key)) == Set(selection.workout.exercises.map(\.key))
         }
     }
 
@@ -626,7 +624,7 @@ struct TonalReview: View {
     }
 
     @ViewBuilder private func contents(_ review: Review) -> some View {
-        let workout = review.workout
+        let workout = review.selection.workout
         let preview = review.preview
         VStack(alignment: .leading, spacing: 6) {
             Text(workout.title).font(.title.bold())
@@ -700,7 +698,7 @@ struct TonalReview: View {
         do {
             let preview: TonalPreview = try await store.api.get("/api/tonal/preview?\(plan.query)")
             guard !Task.isCancelled else { return }
-            review = Review(workout: workout, preview: preview, revision: live.revision, day: live.day)
+            review = Review(selection: ReviewedWorkout(workout, live: live), preview: preview)
         } catch {
             guard !Task.isCancelled else { return }
             if (error as? LockAPIError)?.status == 401 { store.report(error) }
@@ -715,8 +713,8 @@ struct TonalReview: View {
         Task {
             defer { sending = false }
             do {
-                let title = try await store.saveToTonal(plan: plan, day: review.day,
-                                                         revision: review.revision, reviewed: reviewed)
+                let title = try await store.saveToTonal(plan: plan, day: review.selection.day,
+                                                         revision: review.selection.revision, reviewed: reviewed)
                 if store.dashboard?.tonal.handoff != nil { dismiss() }
                 else { sent = title }
             } catch {

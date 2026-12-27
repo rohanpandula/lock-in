@@ -7,6 +7,7 @@ import WidgetKit
 // address, private move name, or detailed health history crosses the boundary.
 struct WidgetSnapshot: Codable, Equatable, Sendable {
     static let widgetKind = "club.roflix.lockin.today"
+    static let refreshInterval: TimeInterval = 30 * 60
     var updated: Date
     let recovery: String?
     let readiness: Int?
@@ -44,6 +45,12 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         return min(limit, Calendar.current.dateInterval(of: .day, for: updated)?.end ?? limit)
     }
 
+    // A Home Screen resize can restore an earlier timeline for that size.
+    // Recheck the local file even if the app stays closed until tomorrow.
+    func nextRefresh(after date: Date) -> Date {
+        min(expires, date.addingTimeInterval(Self.refreshInterval))
+    }
+
     func current(at date: Date) -> Bool {
         updated <= date.addingTimeInterval(60) && date < expires
     }
@@ -52,7 +59,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         #if os(iOS)
         guard let url = fileURL else { return }
         if var previous = read(), previous.current(at: snapshot.updated),
-           snapshot.updated.timeIntervalSince(previous.updated) < 30 * 60 {
+           snapshot.updated.timeIntervalSince(previous.updated) < refreshInterval {
             // Polls with unchanged data should not consume the widget refresh budget.
             previous.updated = snapshot.updated
             if previous == snapshot { return }
@@ -62,7 +69,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
                                                     withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(snapshot)
             try data.write(to: url, options: [.atomic, .completeFileProtection])
-            WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
+            reload()
         } catch {
             // The shared container can be protected while the phone is locked.
             // Keep the app working and retry on its next successful refresh.
@@ -73,9 +80,15 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     static func clear() {
         #if os(iOS)
         if let url = fileURL { try? FileManager.default.removeItem(at: url) }
-        WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
+        reload()
         #endif
     }
+
+    #if os(iOS)
+    static func reload() {
+        WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
+    }
+    #endif
 
     static func read() -> Self? {
         #if os(iOS)

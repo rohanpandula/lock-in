@@ -87,6 +87,8 @@ struct LockAPIError: Error { let status: Int }
     let widget = WidgetSnapshot(updated: date, recovery: "Steady", readiness: 77, kind: "LIFT",
                                 minutes: 45, title: "Example", weekDone: 1, doneToday: false)
     assert(widget.current(at: date) && !widget.current(at: widget.expires) && !widget.current(at: date - 120))
+    assert(widget.nextRefresh(after: date) == min(date + 1800, widget.expires))
+    assert(widget.nextRefresh(after: widget.expires - 60) == widget.expires)
     print("Health zone overlap, date boundaries, outliers, server timezone and daily widget expiry passed")
     let locked = TrainingStore()
     let unavailable = Data("synthetic unreadable draft".utf8)
@@ -116,6 +118,15 @@ struct LockAPIError: Error { let status: Int }
     let plan = first.workout!.plan
     let todayBeforeSave = first.live!
     assert(first.canReviewTonal && first.workout?.goal != nil)
+    let startReview = ReviewedWorkout(first.workout!, live: todayBeforeSave)
+    assert(startReview.matches(first.workout, first.live))
+    var newer = todayBeforeSave
+    newer.revision += 1
+    assert(!startReview.matches(first.workout, newer))
+    newer = todayBeforeSave
+    newer.day = "2000-01-01"
+    assert(!startReview.matches(first.workout, newer))
+    assert(!startReview.matches(nil, first.live) && !startReview.matches(first.workout, nil))
     let preview: Preview = try await first.api.get("/api/tonal/preview?\(plan.query)")
     let reviewed = Dictionary(uniqueKeysWithValues: preview.items.map { ($0.key,$0.match.id) })
     let stale = TrainingStore()

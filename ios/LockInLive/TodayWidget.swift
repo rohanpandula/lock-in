@@ -26,10 +26,10 @@ private struct DailyProvider: TimelineProvider {
         let now = latest()
         if let day = now.snapshot {
             let expired = DailyEntry(date: day.expires, snapshot: nil)
-            completion(Timeline(entries: [now, expired], policy: .atEnd))
+            completion(Timeline(entries: [now, expired], policy: .after(day.nextRefresh(after: now.date))))
         } else {
             // The device may simply be locked while WidgetKit requests its timeline.
-            completion(Timeline(entries: [now], policy: .after(now.date.addingTimeInterval(30 * 60))))
+            completion(Timeline(entries: [now], policy: .after(now.date.addingTimeInterval(WidgetSnapshot.refreshInterval))))
         }
     }
 
@@ -155,16 +155,34 @@ private struct TodayCard: View {
             if !day.doneToday {
                 Text(day.weekSummary).font(.caption2).opacity(0.76).lineLimit(1)
             }
-            WeekMarks(day: day, accent: accent, expanded: false)
+            WeekMarks(day: day, accent: accent, expanded: false, foreground: foreground)
         }
+    }
+
+    private func updatedTime(_ day: WidgetSnapshot) -> some View {
+        ViewThatFits(in: .horizontal) {
+            Text("Updated \(day.updated, style: .time)").fixedSize()
+            Text(day.updated, style: .time)
+        }
+        .font(.caption).lineLimit(1).minimumScaleFactor(0.8).opacity(0.78)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Updated \(day.updated.formatted(date: .omitted, time: .shortened))")
     }
 
     private func medium(_ day: WidgetSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                brand
-                Spacer()
-                Text(day.weekSummary).font(.caption.weight(.medium)).opacity(0.78)
+            HStack(spacing: 4) {
+                brand.fixedSize()
+                Spacer(minLength: 3)
+                ViewThatFits(in: .horizontal) {
+                    Text(day.weekSummary).fixedSize()
+                    Label("\(day.weekDone)", systemImage: "calendar")
+                }
+                .font(.caption.weight(.medium)).opacity(0.78).lineLimit(1)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(day.weekSummary)
+                Text("·").accessibilityHidden(true)
+                updatedTime(day)
             }
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -185,7 +203,7 @@ private struct TodayCard: View {
                 }.frame(maxWidth: 88)
             }
             .frame(maxHeight: .infinity)
-            WeekMarks(day: day, accent: accent, expanded: false)
+            WeekMarks(day: day, accent: accent, expanded: false, foreground: foreground)
         }
     }
 
@@ -194,8 +212,7 @@ private struct TodayCard: View {
             HStack {
                 brand
                 Spacer()
-                Text(day.updated, style: .time).font(.caption).opacity(0.7)
-                    .accessibilityLabel("Updated \(day.updated.formatted(date: .omitted, time: .shortened))")
+                updatedTime(day)
             }
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 4) {
@@ -222,7 +239,7 @@ private struct TodayCard: View {
             .background(foreground.opacity(0.075), in: RoundedRectangle(cornerRadius: 18))
             Spacer(minLength: 0)
             Text(day.weekSummary).font(.subheadline.bold())
-            WeekMarks(day: day, accent: accent, expanded: true)
+            WeekMarks(day: day, accent: accent, expanded: true, foreground: foreground)
         }
     }
 
@@ -282,6 +299,7 @@ private struct WeekMarks: View {
     let day: WidgetSnapshot
     let accent: Color
     let expanded: Bool
+    let foreground: Color
 
     private struct Mark {
         let weekday: String
@@ -318,7 +336,8 @@ private struct WeekMarks: View {
                     VStack(spacing: 5) {
                         if expanded {
                             Text(value.weekday).font(.caption2).opacity(0.7)
-                            Text("\(value.date)").font(.subheadline.bold()).foregroundColor(value.current ? accent : nil)
+                            Text("\(value.date)").font(.subheadline.bold())
+                                .foregroundStyle(value.current ? accent : foreground)
                         }
                         Capsule().fill(value.logged ? accent : accent.opacity(0.16))
                             .frame(height: expanded ? 7 : 5)
