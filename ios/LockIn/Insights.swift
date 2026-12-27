@@ -604,7 +604,6 @@ struct BodyScreen: View {
                     let detail = [input.kind, input.dose, dayLabel(input.date)].filter { !$0.isEmpty }.joined(separator: " · ")
                     await updateShots("Shot saved. " + detail)
                 }
-                .presentationDetents([.medium, .large])
             }
         }
         .alert(item: $removal) { shot in
