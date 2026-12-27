@@ -10,6 +10,11 @@ enum PairInvite {
         return digits
     }
 
+    static func completeDigits(_ input: String) -> String? {
+        let digits = typedDigits(input)
+        return digits.count == 8 ? digits : nil
+    }
+
     // Both directions use the server this build already connects to. A scan
     // can supply the eight digits only. It cannot choose an address.
     private static let configuredHost = Bundle.main.object(forInfoDictionaryKey: "WANHost") as? String
@@ -1092,7 +1097,7 @@ private struct PairScreen: View {
     @State private var code = ""
     @State private var name = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
     @State private var scanning = false
-    @State private var cameraIssue: String?
+    @State private var inviteIssue: String?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -1123,7 +1128,7 @@ private struct PairScreen: View {
                     Label("Scan pairing QR code", systemImage: "qrcode.viewfinder")
                         .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.bordered)
-                if let cameraIssue { Text(cameraIssue).font(.footnote).foregroundStyle(.orange) }
+                if let inviteIssue { Text(inviteIssue).font(.footnote).foregroundStyle(.orange) }
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Pairing code").kicker()
                     TextField("00000000", text: $code)
@@ -1135,11 +1140,19 @@ private struct PairScreen: View {
                         .accessibilityLabel("Eight-digit pairing code").privacySensitive()
                         .onChange(of: code) { _, value in
                             let digits = PairInvite.typedDigits(value)
-                            if digits != value { code = digits }
-                            if !digits.isEmpty { cameraIssue = nil }
-                            // The floating iPad keypad can cover Pair device.
-                            // Reveal the button and leave confirmation to the user.
-                            if digits.count == 8 { focused = false }
+                            guard !value.isEmpty else { return }
+                            guard !digits.isEmpty else {
+                                code = ""
+                                inviteIssue = "Enter eight digits. Spaces and dashes are OK."
+                                return
+                            }
+                            inviteIssue = nil
+                            // Rewriting a partial entry can drop the next keystroke.
+                            // Only format a complete code and reveal Pair device on iPad.
+                            if digits.count == 8 {
+                                if value != digits { code = digits }
+                                focused = false
+                            }
                         }
                     Text("Device name").kicker()
                     TextField("Device name", text: $name).padding(14)
@@ -1148,15 +1161,16 @@ private struct PairScreen: View {
                     Text("Use your own code or a personal invite. This device can see and edit the paired log.")
                         .font(.footnote).foregroundStyle(Color.muted)
                     Button {
+                        guard let digits = PairInvite.completeDigits(code) else { return }
                         focused = false
                         Task {
-                            await store.pair(code: code, name: name.trimmingCharacters(in: .whitespacesAndNewlines))
+                            await store.pair(code: digits, name: name.trimmingCharacters(in: .whitespacesAndNewlines))
                             code = ""
                         }
                     } label: {
                         if store.busy { ProgressView().tint(.ink) }
                         else { Label("Pair device", systemImage: "link") }
-                    }.buttonStyle(LimeButton()).disabled(code.count != 8 || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }.buttonStyle(LimeButton()).disabled(PairInvite.completeDigits(code) == nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }.trainingCard()
                 DisclosureGroup("Lost access or code expired?") {
                     Text("Request a fresh code from a paired device. If you lost your last device, ask the server owner for a new code for the same profile. In Setup, disconnect any lost devices.")
@@ -1171,14 +1185,14 @@ private struct PairScreen: View {
                 InviteScanner { value in
                     scanning = false
                     guard let value else {
-                        cameraIssue = "Camera unavailable. Enter your code below."
+                        inviteIssue = "Camera unavailable. Enter your code below."
                         return
                     }
                     // Cancel keeps a typed code. A completed scan replaces it,
                     // including when the new invitation cannot be used.
                     code = PairInvite.code(in: value) ?? ""
                     if code.isEmpty {
-                        cameraIssue = "That QR code isn’t a Lock In invite. Check the invite or enter the eight digits."
+                        inviteIssue = "That QR code isn’t a Lock In invite. Check the invite or enter the eight digits."
                     }
                 }
                 .navigationTitle("Scan a Lock In invite").navigationBarTitleDisplayMode(.inline)
@@ -1189,14 +1203,14 @@ private struct PairScreen: View {
 
     private func requestCamera() async {
         guard DataScannerViewController.isSupported else {
-            cameraIssue = "Scanning isn’t supported on this device. Enter the eight digits below."
+            inviteIssue = "Scanning isn’t supported on this device. Enter the eight digits below."
             return
         }
         guard await AVCaptureDevice.requestAccess(for: .video), DataScannerViewController.isAvailable else {
-            cameraIssue = "Enter the code below or enable Camera for Lock In in Settings."
+            inviteIssue = "Enter the code below or enable Camera for Lock In in Settings."
             return
         }
-        cameraIssue = nil
+        inviteIssue = nil
         scanning = true
     }
 }

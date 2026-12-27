@@ -717,7 +717,18 @@ async function firstRun() {
   assert.ok(!requests.slice(1).some(path=>path.startsWith('/api/')));
   await click('Pair this device');
   await until(()=>document.querySelector('.pair-code'));
+  const entry=document.querySelector('.pair-code');
+  const deviceNameField='form .field input:not(.pair-code)';
+  input('.pair-code','0123-4 567');
+  assert.equal(entry.value,'01234567');
+  assert.ok(entry.form.checkValidity());
+  input('.pair-code','012345678');
+  assert.equal(entry.form.checkValidity(),false);
   input('.pair-code','12345678');
+  input(deviceNameField,'   ');
+  assert.equal(entry.form.checkValidity(),false);
+  input(deviceNameField,'Training room');
+  assert.ok(entry.form.checkValidity());
   await click('Pair device');
   await until(()=>text().includes('Invalid or expired'));
   const code=execFileSync(process.execPath,['src/pairing.js'],{env,encoding:'utf8'}).match(/[0-9]{8}/)[0];

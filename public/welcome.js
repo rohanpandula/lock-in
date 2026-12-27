@@ -251,15 +251,28 @@ export function onboarding(view, {code, login, local, existing=false, returnToLo
   }
 
   function pair(previous, preset=null) {
-    const digits = h('input',{inputmode:'numeric',pattern:'[0-9]{8}',maxlength:8,autocomplete:'one-time-code',
+    const compact = text => text.replace(/[\s-]/g,'');
+    const digits = h('input',{inputmode:'numeric',pattern:'[0-9]{8}',autocomplete:'one-time-code',
       class:'pair-code',required:true,placeholder:'00000000',value:preset||'',onpaste:e=>{
         if (!e.clipboardData) return;
         e.preventDefault();
-        const pasted = e.clipboardData.getData('text').replace(/[\s-]/g,'');
+        const pasted = compact(e.clipboardData.getData('text'));
         digits.value = /^\d{8}$/.test(pasted) ? pasted : '';
         error.textContent = digits.value ? '' : 'Paste all eight digits of your Lock In code.';
-      },oninput:()=>{ error.textContent=''; }});
-    const name = h('input',{maxlength:50,required:true,value:/iPhone/.test(navigator.userAgent)?'iPhone':/Mac/.test(navigator.userAgent)?'Mac or iPad':'Browser'});
+      },oninput:()=>{
+        // Shortening the raw input to eight would count separators and hide typos.
+        const raw = digits.value, code = compact(raw);
+        if (raw !== code) {
+          const caret = compact(raw.slice(0,digits.selectionStart)).length;
+          digits.value = code;
+          digits.setSelectionRange(caret,caret);
+        }
+        error.textContent = /\D/.test(code) ? 'Use only the eight digits of your code.' :
+          code.length > 8 ? 'That code has more than eight digits.' : '';
+      }});
+    const name = h('input',{maxlength:50,required:true,
+      value:/iPhone/.test(navigator.userAgent)?'iPhone':/Mac/.test(navigator.userAgent)?'Mac or iPad':'Browser',
+      oninput:()=>name.setCustomValidity(name.value.trim() ? '' : 'Enter a name for this device.')});
     const error = h('p',{class:'warn small',role:'alert'},preset===''?'This link is incomplete. Enter a new eight-digit code.':'');
     const submit = primary(preset?'Confirm pairing':'Pair device');
     const help = h('details',{class:'pair-help'},h('summary',{},'Where do I get a code?',icon('down')),

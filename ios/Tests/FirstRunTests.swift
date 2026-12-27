@@ -21,8 +21,12 @@ import Foundation
         precondition(PairInvite.link(for: "1 23-456", host: host) == nil)
         precondition(PairInvite.typedDigits("00-01") == "0001")
         precondition(PairInvite.typedDigits(" 0000-1234 ") == "00001234")
+        precondition(PairInvite.completeDigits("0123-456") == nil)
+        precondition(PairInvite.completeDigits("01 23-45 67") == "01234567")
+        precondition(PairInvite.completeDigits("12345" + "9 87") == "12345987")
         for invalid in ["123456789", "１２３４５６７８", "1234567x", invite + "00001234"] {
             precondition(PairInvite.typedDigits(invalid).isEmpty)
+            precondition(PairInvite.completeDigits(invalid) == nil)
         }
         for wrong in [
             "http://lockin.roflix.club/#pair=12345678", "https://lockin.roflix.club.example/#pair=12345678",
