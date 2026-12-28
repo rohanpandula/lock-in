@@ -1,65 +1,70 @@
 [![Lock In — Your next set starts with your last one. A 20-minute workout for legs and chest.](docs/lock-in.svg)](https://lockin.roflix.club/)
 
-**Lock In builds your next strength workout from your last few sessions, last night’s sleep and the time you have today.** It brings your Tonal history and Oura trends into the same decision. Open the app and you’ll see which muscles to train, what weight to try and why.
+**Lock In turns your recent lifts, last night’s sleep and the time you have into a strength workout.** Pick 20, 45 or 60 minutes. Connect Tonal and Oura for a plan that explains which muscles to train, what weight to try and why.
 
-**[Try two sample sets →](https://lockin.roflix.club/)** &nbsp; · &nbsp; **[TestFlight beta](https://lockin.roflix.club/testflight.html)** &nbsp; · &nbsp; [Training rules](WORKOUT_LOGIC.md) &nbsp; · &nbsp; [Run your own server](SETUP.md) &nbsp; · &nbsp; [iPhone & Watch](SETUP.md#iphone-iphone-duo-and-ipad)
+**[Try it on the web →](https://lockin.roflix.club/)** · [TestFlight beta](https://lockin.roflix.club/testflight.html) · [Self-host](#run-your-own-server)
 
-- **Short on time?** Switch from 60 to 20 minutes. Lock In picks two main lifts from different muscle families when available, pairs them and adds core work.
-- **Rough night?** Compare today’s Oura readings with up to 28 nights of your own history. Recent lifting volume also counts. See the reason for an easier session and change it if you want.
-- **Already lifting on Tonal?** Import completed workouts, including ones you built elsewhere. Review a new session against your movement library and Custom Moves before sending it back.
-- **Mid-set?** Check off the deadlift and the app cues the press. Finish the pair and the rest timer starts. Follow along on your Lock Screen or Apple Watch.
+## Try two sets
 
-## How Lock In works with Tonal
+Choose **Try a sample workout → 20 min → Try a sample set**. Log the deadlift, then the incline press. The 90-second rest timer starts after the second set. Tap either set to edit the reps while you rest.
 
-Say you pressed 40 lb for **12, 12, 11** last time. When that lift comes up again, Today can give you one goal for the session. Get that last rep at 40 lb.
+Practice stays out of History. You don’t need equipment, an account or a pairing code.
 
-1. **Review for Tonal** shows the workout in order and flags any missing or ambiguous movements. Change the time or choose Easy day before saving.
-2. **Save to Tonal** puts the workout under **Custom**. Your paired phone and browser both show the exact name to open on the trainer. Leave your phone in your bag. Tonal records the sets.
-3. **Check for results** after training, or let the server sync. When all three sets reach 12, the next target for that press is **42 lb**. Easy sessions leave your working weights alone.
+## What should I lift today?
 
-Training away from Tonal? Choose **Track on phone instead** or **Track here instead**. Reviewing or saving a template never starts a Live Activity.
+One rep can change your next workout. Here’s how a paired log uses your last incline press to set a target for the next one.
 
-[![Oura, Withings, Apple Health and your training history shape a plan. After you approve a workout, Tonal receives the template. Completed sets return to your log on sync.](public/how-it-works.png)](https://lockin.roflix.club/how-it-works.html)
+| Reps at 40&nbsp;lb | Next target |
+| --- | --- |
+| 12,&nbsp;12,&nbsp;11 | **40 lb** · Aim for one more rep. |
+| 12,&nbsp;12,&nbsp;12 | **42 lb** · All three sets hit 12. |
 
-[See what gets shared with Tonal →](https://lockin.roflix.club/how-it-works.html)
+An easy day leaves your working weight alone. [See the test behind this example](test/starters.test.js) or [read the training rules](WORKOUT_LOGIC.md).
 
-## What changes next time?
+- **Short on time?** The 20-minute plan pairs two main lifts when possible and adds core work. Choose **Bodyweight only** to train without a machine.
+- **Rough night?** Lock In can suggest a shorter or easier session based on up to 28 nights of Oura history. Withings Sleep fills in when Oura readiness, sleep score and sleep duration are all missing.
+- **Heavy week?** Compare lifting volume across the last two weeks in **Body → Training load**. You can [share daily zone minutes from Apple Health](SETUP.md#watch-and-apple-health) while keeping raw heart rate samples on your devices.
 
-Take the incline chest press. Your target is **8–12 reps** across three working sets. Here’s how the same 40 lb lift can lead to two different plans.
+**Today** explains the suggestion. Change the duration, choose **Easy day** or swap exercises before you start.
 
-| Last workout | Next suggestion | Why |
-| --- | --- | --- |
-| 40 lb × 12, 12, 11 | **40 lb** | Build the last set to 12. |
-| 40 lb × 12, 12, 12 | **42 lb** | All three sets reached the top of the range. |
+## Train on Tonal without logging twice
 
-An easy day leaves your working-weight progression alone. Take more than four weeks away from the lift and the first suggestion drops 5%. [See the test for this example](test/starters.test.js) or [read the calculation](src/program.js).
+[![Oura, Withings, Apple Health and training history inform the plan. You approve a template for Tonal. Completed sets sync back to Lock In.](public/how-it-works.png)](https://lockin.roflix.club/how-it-works.html)
+
+1. **Connect Tonal.** Open **Setup** in a paired log to import completed Tonal classes and custom workouts.
+2. **Review for Tonal.** Check the exercises on Today. Swap a missing move or add it under **Custom → Moves** in the Tonal mobile app and review again.
+3. **Save to Tonal.** Find the title from Today under **Custom** on your trainer. Set the resistance and start there. Saving the template never starts the trainer, phone timer or Live Activity.
+4. **Check for results** after training, or let the server sync automatically. Your completed sets inform the next plan.
+
+If the save confirmation never arrives, check **Custom** before sending again. [See what gets shared](https://lockin.roflix.club/how-it-works.html) · [Tonal setup and limitations](SETUP.md#tonal)
+
+## Take your workout with you
 
 <p align="center">
-  <img src="docs/screens/workout.png" width="30%" alt="Workout view with weights and reps for each set">
+  <img src="docs/screens/workout.png" width="30%" alt="Workout with weights and reps for each set">
   <img src="docs/screens/body.png" width="30%" alt="Recovery view with Oura trends">
-  <img src="docs/screens/review.png" width="30%" alt="Full workout review before sending to Tonal">
+  <img src="docs/screens/review.png" width="30%" alt="Workout review before sending to Tonal">
 </p>
 
-<p align="center"><sub>Design previews with sample data · <a href="docs/index.html">Screen gallery</a> · <a href="docs/ios/wide.png">Wide layout</a> · <a href="docs/ios/live-activity.png">Live Activity</a></sub></p>
+<p align="center"><sub>Design previews with sample data · <a href="docs/screens/">Screen gallery</a> · <a href="docs/ios/wide.png">Wide layout</a> · <a href="docs/ios/live-activity.png">Live Activity</a></sub></p>
 
-## Try a workout before you connect anything
+- **Track away from Tonal.** Choose **Track on phone instead → Start phone timer** to follow a paired workout on your [Lock Screen](SETUP.md#workout-live-activity) or [Apple Watch](SETUP.md#watch-and-apple-health). On the web, choose **Track here instead → Start timer**. **Stop timer** keeps your draft.
+- **Switch screens.** Wait for **Draft synced** on the web or **Synced** on iPhone. If the connection drops, keep the tab open and choose **Unsaved · Retry** after reconnecting. The iPhone app keeps unsent sets even if you close it.
+- **Catch a missed set.** Entered reps but forgot the checkmark? Lock In flags those numbers before you finish the workout or swap that exercise. [Correct an entry](SETUP.md#continue-or-correct-an-entry)
 
-1. Open [Lock In on the web](https://lockin.roflix.club/) or the [iPhone beta](https://lockin.roflix.club/testflight.html). On a new device, choose **Try a sample workout → 20 min → Try a sample set**. [Preview the first screen](docs/ios/first-workout.png).
-2. Change a rep count, log both moves and edit either set during the rest timer. Practice leaves your history untouched.
-3. Choose **Start fresh** from the welcome screen to keep real workouts on this device. Set a goal, experience level, usual duration and equipment. You can train with a bench, without one or with bodyweight alone.
+## Where should your log live?
 
-| | Local log | Paired log |
-| --- | --- | --- |
-| Where it lives | This browser or iPhone | Your own server |
-| What you get | Starter plans, guided sets, rest timers and history | Shared drafts, progression, weekly reviews and optional integrations |
-| How to start | Choose a local log | Scan a QR code or enter eight digits |
-| Switching devices | Stays on the original device | Wait for **Synced**, then pick up on another screen |
+**Start fresh** saves workouts in this browser or on this device. Clearing site data or deleting the app can erase them. Pairing later leaves that history separate.
 
-**Want your existing history?** Choose **Use my existing log**. Scan your pairing QR code or enter eight digits from **Setup → Paired devices → Get pairing code** on a device you already use. TestFlight handles installation. Your code opens your log. Choosing a local log creates a separate history that stays local even after pairing. To give someone else a fresh start, the owner can choose **Invite someone** in web Setup or **Invite someone else** under Paired devices on iPhone.
+**Use my existing log** syncs plans, drafts and history across devices. On a paired device, choose **Setup → Paired devices → Get pairing code**. Scan the QR code or enter the eight digits on the new device. The code works once for five minutes and opens your log.
 
-## Run it locally
+**Inviting a friend?** Create a separate log with **Invite someone** on the web or **Invite someone else** on iPhone. [Pairing and privacy](SETUP.md#pairing-and-privacy)
 
-With Git and Node.js 24 or newer, start a private preview from a fresh checkout. No npm install is needed.
+**On iPhone or iPad?** [Check TestFlight availability](https://testflight.apple.com/join/2epU153k). Installing the app gives you access to practice and a local log. If enrollment is closed, [try both on the web](https://lockin.roflix.club/).
+
+## Run your own server
+
+Use Git and Node.js 24 or newer. A fresh checkout needs no npm install.
 
 ```sh
 git clone https://github.com/rohanpandula/lock-in.git
@@ -68,10 +73,16 @@ cp .env.example .env
 LOCKIN_HOST=127.0.0.1 node --env-file=.env server.js
 ```
 
-Open [localhost:8787](http://localhost:8787/) for practice. To pair with this local server, run `node --env-file=.env src/pairing.js` in another terminal from the checkout and enter the eight digits on localhost. Use the QR code only after configuring your own HTTPS address.
+Open [localhost:8787](http://localhost:8787/) to practice. To pair the first browser with this server, run the following in a second terminal from the same checkout.
 
-Lock In is an independent project with no affiliation with Tonal. It uses an unofficial API and depends on the movements Tonal returns. Oura and Withings are optional through Home Assistant. Recovery suggestions are training estimates.
+```sh
+node --env-file=.env src/pairing.js
+```
 
-**[View the TestFlight invite ↗](https://testflight.apple.com/join/2epU153k)** for iPhone and iPad. Public testing starts after Apple approves a build. If the beta is closed, [practice on the web](https://lockin.roflix.club/) and keep a local log without pairing.
+Choose **Use my existing log** on localhost and enter the eight digits. Set your time zone in `.env` and [configure HTTPS](SETUP.md#start-the-server) for remote access.
 
-[Setup & privacy](SETUP.md#pairing-and-privacy) · [Docker & Unraid](SETUP.md#start-the-server) · [Integrations](SETUP.md#integrations) · [Read-only API](API.md) · [Development & tests](SETUP.md#development) · [Design](DESIGN.md)
+**Self-hosting with iOS?** The TestFlight app connects to the hosted server. For your own server, [set `WAN_HOST` and rebuild the app](SETUP.md#install). You can also configure a preferred LAN connection with HTTPS fallback.
+
+[Docker & Unraid](SETUP.md#start-the-server) · [Home Assistant](SETUP.md#home-assistant) · [iOS builds](SETUP.md#iphone-iphone-duo-and-ipad) · [Read-only API](API.md) · [Tests](SETUP.md#development) · [Design](DESIGN.md)
+
+Lock In is an independent project unaffiliated with Tonal. The Tonal integration uses an unofficial API and depends on the movements it returns. Oura and Withings are optional through Home Assistant. Recovery suggestions are training estimates.
