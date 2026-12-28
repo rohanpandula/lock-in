@@ -852,6 +852,15 @@ private struct InsightShotEditor: View {
     }
 
     var body: some View {
+        // A centered iPad form moves Cancel when the keyboard appears.
+        if #available(iOS 18, *), UIDevice.current.userInterfaceIdiom == .pad {
+            editor.presentationSizing(.page)
+        } else {
+            editor
+        }
+    }
+
+    private var editor: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -870,7 +879,7 @@ private struct InsightShotEditor: View {
                     }
                     .buttonStyle(LimeButton()).disabled(store.busy || store.hasPendingEdits)
                 }
-                .padding(18)
+                .frame(maxWidth: 560).padding(18).frame(maxWidth: .infinity)
             }
             .background(Color.ink)
             .navigationTitle("New shot")

@@ -8,6 +8,9 @@ import Foundation
   var reachable = true
   var lostReply = false
   var dropBeforeSending = false
+  var interruptNextState = false
+  var holdPriorState = false
+  var lastState: Data?
   func preferLAN() {}
   func clearSession() { isPaired = false }
   func pair(code: String, name: String) async throws {}
@@ -18,11 +21,18 @@ import Foundation
     try await request(path, try JSONEncoder().encode(body))
   }
   func request<T: Decodable>(_ path: String, _ body: Data?) async throws -> T {
-    if body != nil && dropBeforeSending {
-        dropBeforeSending = false
+    if path == "/api/state" && interruptNextState {
+        interruptNextState = false
         throw LockAPIError(status: 0)
     }
+    if body != nil && dropBeforeSending {
+        dropBeforeSending = false
+        throw LockAPIError(status: 0, requestNotSent: true)
+    }
     guard reachable else { throw LockAPIError(status: 0) }
+    if holdPriorState, path == "/api/state", let lastState {
+        return try JSONDecoder().decode(T.self, from: lastState)
+    }
     var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)" + path)!)
     if let body {
       req.httpMethod = "POST"
@@ -33,6 +43,7 @@ import Foundation
     if let response = http as? HTTPURLResponse, response.statusCode != 200 {
       throw LockAPIError(status: response.statusCode)
     }
+    if path == "/api/state" { lastState = data }
     if lostReply && body != nil {
       lostReply = false
       throw LockAPIError(status: 0)
@@ -40,7 +51,10 @@ import Foundation
     return try JSONDecoder().decode(T.self, from: data)
   }
 }
-struct LockAPIError: Error { let status: Int }
+struct LockAPIError: Error {
+    let status: Int
+    var requestNotSent = false
+}
 @main struct SyncTests {
   @MainActor static func main() async throws {
     let recap = """
@@ -257,9 +271,13 @@ struct LockAPIError: Error { let status: Int }
     second.api.lostReply = true
     second.edit(row, in: item, at: 1)
     await second.save()
-    assert(second.dirty)
+    assert(second.dirty && second.offline)
+    // An unfinished edit can keep the keyboard and remote controls locked.
+    // Retry the already checked set without taking over the editor.
+    second.editing = true
     await second.poll()
-    assert(!second.conflict && !second.dirty && second.live?.checked == 2)
+    assert(second.editing && !second.offline && !second.conflict && !second.dirty && second.live?.checked == 2)
+    second.editing = false
     print("Lost acknowledgement recovered safely")
     let third = TrainingStore()
     await third.activate()
@@ -276,10 +294,13 @@ struct LockAPIError: Error { let status: Int }
     await third.change(to: Plan(kind: "LIFT", minutes: 60, effort: "normal"), reviewed: staleDraft)
     assert(third.live == newestDraft && third.warning?.contains("changed") == true)
     third.warning = nil
+    third.editing = true
     do {
         try await third.swap(from: "deadlift", to: "rdl", reason: "today", reviewed: staleDraft)
         assertionFailure("Stale swap was accepted")
     } catch is TrainingIssue {}
+    assert(third.editing && !third.busy)
+    third.editing = false
     second.startTracking(1)
     third.startTracking(0)
     // A successful commit with a lost HTTP reply must still yield the original receipt.
@@ -511,5 +532,71 @@ struct LockAPIError: Error { let status: Int }
         await third.refresh()
         assert(third.result == nil)
     } else { assertionFailure("Missing saved workout identifier") }
+
+    // The server can commit a replacement before the reply or the next read
+    // fails. Retrying must never submit the swap a second time.
+    for loseReply in [false, true] {
+        let client = TrainingStore()
+        await client.activate()
+        await client.change(to: short.plan)
+        guard let source = client.workout?.exercises.first(where: { $0.alts?.isEmpty == false }),
+              let replacement = source.alts?.first, let reviewed = client.live else {
+            assertionFailure("Expected a swappable lift")
+            return
+        }
+        client.startTracking(0)
+        client.editing = true
+        client.api.dropBeforeSending = true
+        do {
+            try await client.swap(from: source.key, to: replacement.key, reason: "today", reviewed: reviewed)
+            assertionFailure("Both routes were unavailable")
+        } catch is TrainingIssue {
+            assert(!client.busy && client.pendingSwap == nil && client.live == reviewed && client.offline)
+        }
+        await client.poll(force: true)
+        client.api.lostReply = loseReply
+        client.api.interruptNextState = true
+        try await client.swap(from: source.key, to: replacement.key, reason: loseReply ? "dislike" : "today", reviewed: reviewed)
+        assert(client.pendingSwap?.confirmed == !loseReply && client.offline && client.busy)
+        client.edit(row, in: source, at: 0)
+        assert(client.live == reviewed && client.activitySnapshot?.token == "")
+        if !loseReply {
+            client.api.holdPriorState = true
+            await client.poll()
+            assert(client.busy && client.live == reviewed && client.pendingSwap?.confirmed == true)
+            client.api.holdPriorState = false
+        }
+        await client.poll()
+        assert(client.pendingSwap == nil && !client.busy && !client.offline && client.editing)
+        assert(client.live?.revision == reviewed.revision + 1 && client.activitySnapshot?.token == "")
+        assert(client.workout?.exercises.contains { $0.key == replacement.key } == true)
+        if loseReply { assert(client.warning?.contains("counted") == true) }
+        client.editing = false
+        client.finishTracking()
+    }
+    // A later conflict must not consume the warning about an interrupted
+    // request to rest a movement. Keep the correction until explicit reload.
+    let resting = TrainingStore()
+    await resting.activate()
+    await resting.change(to: short.plan)
+    guard let lift = resting.workout?.exercises.first(where: { $0.alts?.isEmpty == false }),
+          let alt = lift.alts?.first, let beforeRest = resting.live else {
+        assertionFailure("Expected an alternative for the rest check")
+        return
+    }
+    resting.editing = true
+    resting.api.lostReply = true
+    resting.api.interruptNextState = true
+    try await resting.swap(from: lift.key, to: alt.key, reason: "pain", reviewed: beforeRest)
+    var remoteChange: LiveWorkout = try await resting.api.get("/api/live")
+    remoteChange.notes = "Changed on another device"
+    let savedElsewhere: LiveWorkout = try await resting.api.post("/api/live", remoteChange)
+    await resting.poll()
+    assert(resting.conflict && !resting.busy && resting.warning?.contains("two-week rest") == true)
+    assert(resting.live == beforeRest && resting.editing)
+    resting.editing = false
+    await resting.discardDraft()
+    assert(resting.live?.revision == savedElsewhere.revision && resting.live?.notes == remoteChange.notes)
+    print("Interrupted swap reads, rest conflicts and lost replies recovered once")
   }
 }

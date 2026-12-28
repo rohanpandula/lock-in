@@ -25,6 +25,12 @@ extension View {
         } message: { Text(current ?? "") }
     }
 
+    // The floating iPad keypad intercepts the first tap on the checkmark or Log set.
+    func setEntryKeyboard(weight: Bool) -> some View {
+        let phone: UIKeyboardType = weight ? .decimalPad : .numberPad
+        return keyboardType(UIDevice.current.userInterfaceIdiom == .pad ? .numbersAndPunctuation : phone)
+    }
+
     func trainingCard() -> some View {
         padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.panel, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
@@ -146,7 +152,7 @@ private struct Root: View {
             HStack(spacing: 10) {
                 Image(systemName: store.conflict ? "exclamationmark.triangle" : "wifi.slash")
                 Text(store.conflict ? "The workout changed on another device. Your draft is still here." :
-                        store.dirty ? "Offline. Your sets are saved on this device." : "Trying to reconnect…")
+                        store.pendingSwap?.message ?? (store.dirty ? "Offline. Your sets are saved on this device." : "Trying to reconnect…"))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if store.conflict {
                     Button("Reload") { discard = true }

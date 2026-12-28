@@ -93,7 +93,20 @@ struct DraftBackup: Codable {
     @Published var workout: Workout?
     @Published var live: LiveWorkout?
     @Published var changeID = 0
-    @Published var busy = false
+    @Published private var writing = false
+    // A swap may already have changed the plan. Never edit its old rows or
+    // repeat the POST while waiting to read the replacement.
+    struct PendingSwap {
+        let from, to, reason: String
+        let revision: Int
+        let confirmed: Bool
+        var message: String {
+            confirmed ? "Replacement saved. Reconnecting to load your workout." :
+                "Checking whether your replacement was saved. Reconnecting…"
+        }
+    }
+    @Published private(set) var pendingSwap: PendingSwap?
+    var busy: Bool { writing || pendingSwap != nil }
     @Published var offline = false
     @Published var loadFailed = false
     @Published private(set) var draftUnavailable = false
@@ -144,6 +157,7 @@ struct DraftBackup: Codable {
     }
     var hasPendingEdits: Bool { dirty || saving || conflict || draftUnavailable }
     var syncText: String {
+        if pendingSwap != nil { return offline ? "Retry" : "Refreshing…" }
         if draftUnavailable { return "Draft unavailable" }
         if conflict { return "Review edits" }
         if offline { return dirty ? "Unsynced" : "Offline" }
@@ -153,8 +167,8 @@ struct DraftBackup: Codable {
 
     func pair(code: String, name: String) async {
         guard !busy else { return }
-        busy = true
-        defer { busy = false }
+        writing = true
+        defer { writing = false }
         do {
             try await api.pair(code: code, name: name)
             paired = true
@@ -184,6 +198,7 @@ struct DraftBackup: Codable {
         unconfirmedLog = nil
         sessionPresented = false
         paired = false
+        pendingSwap = nil
         checkedDraft = false
         draftUnavailable = false
         loadFailed = false
@@ -281,9 +296,17 @@ struct DraftBackup: Codable {
     }
 
     func poll(force: Bool = false) async {
-        guard paired, !busy, !reading, !saving, !conflict, !editing || force, checkDraft() else { return }
-        if dirty { await save() }
-        guard paired, !hasPendingEdits else { return }
+        guard paired, !writing, !reading, !saving, !conflict, checkDraft() else { return }
+        if pendingSwap != nil {
+            reading = true
+            defer { reading = false }
+            await refresh()
+            return
+        }
+        // A field may need correction after the keyboard closes. Its rejected
+        // text stays in the editor. Retry the valid draft without reloading it.
+        if dirty && (offline || !editing || force) { await save() }
+        guard paired, !hasPendingEdits, !editing || force else { return }
         if force || dashboard == nil || workout == nil { await refresh(); return }
         let version = editID, id = sessionID
         reading = true
@@ -310,8 +333,41 @@ struct DraftBackup: Codable {
             let next: Workout = try await api.get("/api/session?\(query)")
             guard id == sessionID, version == editID, !hasPendingEdits,
                   state.live.revision >= (live?.revision ?? 0) else { return }
-            // A keyboard or finish prompt may have opened while the two requests were in flight.
-            guard !editing || live == nil else { return }
+            // A normal refresh must never take over an active editor. During an
+            // explicit swap the form is disabled and only the chosen lift changes.
+            guard !editing || live == nil || pendingSwap != nil else { return }
+            if let swap = pendingSwap {
+                // An accepted swap advances the draft by one. A read from before
+                // that write must never unlock the exercise it just replaced.
+                if swap.confirmed && state.live.revision <= swap.revision {
+                    offline = true
+                    return
+                }
+                // A new exercise alone cannot confirm why it was chosen. Report a
+                // lost reply even when a separate draft conflict needs attention.
+                pendingSwap = nil
+                if !swap.confirmed {
+                    if swap.reason == "pain" {
+                        warning = "Couldn’t confirm the two-week rest. Check Resting in Setup → Exercise preferences before relying on it."
+                    } else if swap.reason == "dislike" {
+                        warning = "This dislike may not have been counted. Check the current workout before choosing another replacement."
+                    } else if next.exercises.contains(where: { $0.key == swap.from }) ||
+                                !next.exercises.contains(where: { $0.key == swap.to }) {
+                        warning = "Couldn’t confirm the replacement. Check the latest workout before trying again."
+                    }
+                }
+                // The editor still owns a local correction. If its lift changed
+                // elsewhere, preserve the old form until the user chooses Reload.
+                if editing, let workout, let live,
+                   state.live.revision > swap.revision + 1 || state.live.day != live.day ||
+                   state.live.plan != live.plan || workout.exercises.contains(where: { item in
+                       item.key != swap.from && !next.exercises.contains { $0.id == item.id }
+                   }) {
+                    offline = false
+                    conflict = true
+                    return
+                }
+            }
             let oldKey = sessionKey
             let previous = live
             let reset = live?.plan != nil && state.live.plan == nil
@@ -347,7 +403,7 @@ struct DraftBackup: Codable {
             offline = false
             changeID += 1
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, id == sessionID, version == editID else { return }
             if (error as? LockAPIError)?.status == 401 { report(error); return }
             if dashboard == nil || workout == nil {
                 // A receipt already confirms the save. Its next-plan section
@@ -490,21 +546,21 @@ struct DraftBackup: Codable {
         await refresh()
     }
 
-    private func begin() async -> Bool {
+    private func begin(preserveEditing: Bool = false) async -> Bool {
         guard !busy, !conflict else { return false }
-        busy = true
-        editing = false
+        writing = true
+        if !preserveEditing { editing = false }
         delayedSave?.cancel()
-        while saving { try? await Task.sleep(for: .milliseconds(30)); if Task.isCancelled { busy = false; return false } }
+        while saving { try? await Task.sleep(for: .milliseconds(30)); if Task.isCancelled { writing = false; return false } }
         await save()
-        guard !hasPendingEdits, paired else { busy = false; return false }
+        guard !hasPendingEdits, paired else { writing = false; return false }
         editID += 1
         return true
     }
 
     func change(to plan: Plan, reviewed: LiveWorkout? = nil) async {
         guard await begin() else { return }
-        defer { busy = false }
+        defer { writing = false }
         guard var next = live else { return }
         if let reviewed, !next.matches(reviewed) {
             warning = "This workout changed on another device. Review the newer entries before replacing it."
@@ -544,9 +600,9 @@ struct DraftBackup: Codable {
               live?.revision == revision, live?.day == day, !reviewed.isEmpty else {
             throw TrainingIssue("Your plan changed. Review today’s workout again.")
         }
-        busy = true
+        writing = true
         editID += 1 // Ignore any outstanding reads from before the approval.
-        defer { busy = false }
+        defer { writing = false }
         let id = sessionID, attempt = UUID()
         do {
             let body = Push(kind: plan.kind, effort: plan.effort, day: day, minutes: plan.minutes,
@@ -577,9 +633,9 @@ struct DraftBackup: Codable {
 
     func updateHandoff(key: String, dismiss: Bool) async throws {
         guard paired, !busy, !hasPendingEdits, idleHandoff?.key == key else { return }
-        busy = true
+        writing = true
         editID += 1
-        defer { busy = false }
+        defer { writing = false }
         let id = sessionID
         do {
             if dismiss {
@@ -608,19 +664,39 @@ struct DraftBackup: Codable {
             let revision: Int
             let from, to, reason: String
         }
-        guard await begin() else { throw TrainingIssue("Sync the workout and try again.") }
-        defer { busy = false }
+        // A different exercise can still contain an unconfirmed number.
+        // Leave the Watch and Live Activity in review mode even if the swap fails.
+        guard await begin(preserveEditing: true) else { throw TrainingIssue("Sync the workout and try again.") }
+        defer { writing = false }
         guard let live, live.matches(reviewed), workout?.exercises.contains(where: { $0.key == from }) == true else {
             throw TrainingIssue("This workout changed. Review the newer entries before swapping.")
         }
         let request = Replacement(day: live.day, revision: live.revision, from: from, to: to, reason: reason)
-        let _: Ack = try await api.post("/api/swap", request)
+        let id = sessionID
+        var confirmed = false
+        do {
+            let _: Ack = try await api.post("/api/swap", request)
+            confirmed = true
+        } catch let issue as LockAPIError where issue.requestNotSent {
+            if id == sessionID { offline = true }
+            throw TrainingIssue("No replacement was sent. Cancel to keep logging this exercise offline, or try again when connected.")
+        } catch let issue as LockAPIError where issue.status == 409 {
+            if id == sessionID { report(issue) }
+            throw issue
+        } catch let issue as LockAPIError where (400...499).contains(issue.status) {
+            throw issue
+        } catch {
+            // An interrupted reply cannot tell us whether the change committed.
+        }
+        guard id == sessionID, paired else { throw CancellationError() }
+        editID += 1  // Ignore any refresh started while the write was in flight.
+        pendingSwap = PendingSwap(from: from, to: to, reason: reason, revision: live.revision, confirmed: confirmed)
         await refresh()
     }
 
     func modify<T: Encodable>(_ path: String, _ body: T) async {
         guard await begin() else { return }
-        defer { busy = false }
+        defer { writing = false }
         do {
             let _: Ack = try await api.post(path, body)
             await refresh()
@@ -629,7 +705,7 @@ struct DraftBackup: Codable {
 
     func log(notes: String, omitUnchecked: Bool = false) async -> Bool {
         guard await begin() else { return false }
-        defer { busy = false }
+        defer { writing = false }
         guard let workout, let live else { return false }
         do {
             var body = try LogEntry(workout: workout, live: live, notes: notes,

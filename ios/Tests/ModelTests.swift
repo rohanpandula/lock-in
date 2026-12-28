@@ -51,6 +51,18 @@ private struct Recorded: Decodable {
     }
 
     func run() async throws {
+        var row = SetEntry(w: "4", r: "8", done: true)
+        for (value, weight) in [("4..5", true), ("8.5", false), ("8x", false), ("0x20", true),
+                                ("3e2", true), ("000000000001", false), ("-", true), (".", true)] {
+            row.done = true
+            try check(!row.editNumber(value, weight: weight), "Accepted an incomplete number")
+            try check(row == SetEntry(w: "4", r: "8"), "Kept a checkmark or sent malformed text")
+        }
+        try check(row.editNumber(".5", weight: true) && row.w == ".5", "Lost a leading decimal")
+        try check(row.editNumber("47,5", weight: true) && row.w == "47.5", "Lost a decimal comma")
+        try check(row.editNumber("9", weight: false) && row.r == "9" && !row.done, "Unexpected recheck")
+        try check(row.editNumber("", weight: true) && row.w == "", "Could not clear a weight")
+
         let decoder = JSONDecoder()
         let previous = try decoder.decode(Exercise.Previous.self,
             from: Data(#"{"easy":true,"sets":[{"weight":null,"reps":12},{"weight":null,"reps":1}]}"#.utf8))

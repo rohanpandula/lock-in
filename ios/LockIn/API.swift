@@ -6,6 +6,8 @@ import Security
 struct LockAPIError: LocalizedError {
     let status: Int
     let message: String
+    // True only if every route failed its health check before a write.
+    var requestNotSent = false
     var errorDescription: String? { message }
 }
 
@@ -248,6 +250,7 @@ private struct Pairing: Codable {
             return (data, http)
         }
         route = "Offline"
+        failure.requestNotSent = body != nil
         throw failure
     }
 }

@@ -124,7 +124,7 @@ extension TrainingStore {
                      movement: movement, pausedSeconds: paused,
                      // The command handler refuses edits and conflicts. Keep the
                      // clock visible while telling both surfaces to withhold taps.
-                     token: editing || conflict ? "" : actionToken(for: exercise, in: live),
+                     token: editing || conflict || pendingSwap != nil ? "" : actionToken(for: exercise, in: live),
                      isInterval: exercise.aero == true,
                      canComplete: live.rows(for: exercise).contains(where: { !$0.done }),
                      hasNext: nextMovement(after: exercise) != nil,

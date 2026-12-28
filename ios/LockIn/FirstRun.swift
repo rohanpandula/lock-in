@@ -806,7 +806,7 @@ private struct NumberEntry: View {
             Text(label).kicker()
             HStack(spacing: 0) {
                 adjust(-1, weight: weight, text: text)
-                TextField("–", text: text).keyboardType(weight ? .decimalPad : .numberPad)
+                TextField("–", text: text).setEntryKeyboard(weight: weight)
                     .focused($focused, equals: weight).multilineTextAlignment(.center)
                     .font(.title3.bold().monospacedDigit()).minimumScaleFactor(0.6)
                     .frame(minHeight: 52).accessibilityLabel(label)

@@ -618,7 +618,11 @@ struct TonalReview: View {
         }
         .interactiveDismissDisabled(sending)
         .task(id: plan) { await load() }
-        .sheet(item: $replacement, onDismiss: { Task { await load() } }) { item in
+        .sheet(item: $replacement, onDismiss: {
+            // Reload and Retry belong to Today. The preview covers both controls.
+            if store.conflict || store.pendingSwap != nil { dismiss() }
+            else { Task { await load() } }
+        }) { item in
             SwapSheet(item: item)
         }
     }

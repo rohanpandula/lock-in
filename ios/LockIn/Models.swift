@@ -235,6 +235,19 @@ struct SetEntry: Codable, Equatable {
     var r: String? = ""
     var done = false
     var started: Bool { done || !(w ?? "").isEmpty || !(r ?? "").isEmpty }
+
+    // The server accepts short numeric strings. Keep incomplete typing in the
+    // editor and withdraw the checkmark until the user confirms the correction.
+    mutating func editNumber(_ raw: String, weight: Bool) -> Bool {
+        let text = raw.replacingOccurrences(of: ",", with: ".")
+        let numeric = text.utf8.count < 12 && text.allSatisfy { "0123456789.-+".contains($0) }
+        guard text.isEmpty || (numeric && (weight ? Double(text)?.isFinite == true : Int(text) != nil)) else {
+            done = false
+            return false
+        }
+        if weight { w = text } else { r = text }
+        return true
+    }
 }
 
 // The web client encodes timed intervals as one object, and lifts as arrays.

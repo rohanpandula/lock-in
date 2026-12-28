@@ -12,6 +12,16 @@ private extension EnvironmentValues {
     @Entry var workoutTime: Date = .now
 }
 
+private struct SetField: Hashable {
+    let exercise: String
+    let index: Int
+    let weight: Bool
+    var id: String { exercise + "-\(index)-" + (weight ? "weight" : "reps") }
+    var guidance: String {
+        weight ? "Enter a weight from 0 to 1,000 lb, such as 47.5." : "Enter a whole number from 1 to 500 for reps."
+    }
+}
+
 struct SessionScreen: View {
     @EnvironmentObject var store: TrainingStore
     @Environment(\.dismiss) private var dismiss
@@ -23,6 +33,10 @@ struct SessionScreen: View {
     }
     @State private var swap: SwapDecision?
     @State private var confirmLog = false
+    // Keep rejected typing through focus changes, exercise switches and folds.
+    // A Watch or Live Activity must not confirm the previous number in its place.
+    @State private var rejected: [SetField: String] = [:]
+    @State private var discardTyping = false
     private var notes: String { store.live?.notes ?? "" }
     @FocusState private var field: String?
     @ObservedObject private var watch = WatchBridge.shared
@@ -57,18 +71,37 @@ struct SessionScreen: View {
                 ToolbarItem(placement: .principal) { Wordmark() }
                 if store.result == nil {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button { dismiss() } label: { Label("Minimize workout", systemImage: "chevron.down") }
+                        Button {
+                            if rejected.isEmpty { dismiss() }
+                            else { discardTyping = true }
+                        } label: { Label("Minimize workout", systemImage: "chevron.down") }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(store.syncText) { Task { await store.poll(force: true) } }
-                            .font(.caption.weight(.semibold)).disabled(store.saving || store.conflict)
+                        if let issue = rejected.keys.first, !store.conflict, store.pendingSwap == nil {
+                            Button("Fix entry") { review(issue) }
+                                .font(.caption.weight(.semibold)).tint(.orange)
+                        } else {
+                            Button(store.syncText) { Task { await store.poll(force: true) } }
+                                .font(.caption.weight(.semibold)).disabled(store.saving || store.conflict)
+                        }
                     }
                 }
             }
         }
         .preferredColorScheme(.dark).tint(Color.lime)
-        .onChange(of: field) { _, value in store.editing = value != nil || confirmLog }
-        .onChange(of: confirmLog) { _, showing in store.editing = showing || field != nil }
+        .onChange(of: field != nil || confirmLog || !rejected.isEmpty) { _, editing in
+            store.editing = editing
+        }
+        .alert("Discard invalid entries?", isPresented: $discardTyping) {
+            Button(store.conflict ? "Stay here" : "Keep editing", role: .cancel) {}
+            Button("Discard and minimize", role: .destructive) { dismiss() }
+        } message: {
+            if store.conflict {
+                Text("Minimizing discards the invalid text and keeps your last valid numbers. Choosing Reload and confirming replaces this draft with the other device’s workout.")
+            } else {
+                Text("Only the last valid numbers will remain in your draft. Edited sets will stay unchecked.")
+            }
+        }
         .onAppear { store.sessionPresented = true }
         .onDisappear {
             store.sessionPresented = false
@@ -136,7 +169,7 @@ struct SessionScreen: View {
             TrainingPanes(spacing: 14, footer: workoutFooter) { split in
                 VStack(alignment: .leading, spacing: 12) {
                     if split, let state = store.activitySnapshot {
-                        TabletopCue(state: state, bpm: watch.heartRate)
+                        TabletopCue(state: state, bpm: watch.heartRate, invalid: Set(rejected.keys))
                     } else {
                         TrainingLine {
                             Text(workout.title).font(.headline)
@@ -224,9 +257,22 @@ struct SessionScreen: View {
         }
     }
 
+    private func review(_ issue: SetField) {
+        guard let item = store.workout?.exercises.first(where: { $0.id == issue.exercise }) else { return }
+        select(item)
+        field = issue.id
+    }
+
     private var finishButton: some View {
-        Button(store.busy ? "Saving…" : "Log session") { field = nil; confirmLog = true }
-            .buttonStyle(LimeButton()).disabled(store.offline || store.busy)
+        Button(store.busy ? "Saving…" : "Log session") {
+            field = nil
+            if let bad = rejected.keys.first, let item = store.workout?.exercises.first(where: { $0.id == bad.exercise }) {
+                select(item)
+                store.warning = "Check set \(bad.index + 1) of \(item.displayName). " + bad.guidance
+                return
+            }
+            confirmLog = true
+        }.buttonStyle(LimeButton()).disabled(store.offline || store.busy)
     }
 
     // Connection changes must not move a set under the user's finger. Keep
@@ -236,7 +282,7 @@ struct SessionScreen: View {
         return AnyView(VStack(spacing: 0) {
             if store.conflict || store.offline {
                 Label(store.conflict ? "Another device saved a change. Minimize this workout to review the conflict." :
-                        "Offline. Your draft stays on this device until you reconnect.",
+                        store.pendingSwap?.message ?? "Offline. Your draft stays on this device until you reconnect.",
                       systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -317,7 +363,7 @@ struct SessionScreen: View {
                         .font(.subheadline.weight(.medium))
                 }
             }
-            ExerciseEditor(item: item, paired: block.isPair, field: $field) { snapshot in
+            ExerciseEditor(item: item, paired: block.isPair, field: $field, rejected: $rejected) { snapshot in
                 field = nil
                 swap = SwapDecision(item: item, reviewed: snapshot)
             }
@@ -364,6 +410,7 @@ private struct ExerciseEditor: View {
     let item: Exercise
     let paired: Bool
     var field: FocusState<String?>.Binding
+    @Binding var rejected: [SetField: String]
     let onSwap: (LiveWorkout) -> Void
     @State private var confirmSwap = false
     @State private var beforeConfirmation: LiveWorkout?
@@ -395,6 +442,9 @@ private struct ExerciseEditor: View {
                 }.kicker()
                 ForEach(rows.indices, id: \.self) { index in
                     rowView(rows[index], index, current: index == rows.firstIndex { !$0.done })
+                    if let issue = invalidField(at: index) {
+                        Text("Unsaved. " + issue.guidance).font(.footnote).foregroundStyle(.orange)
+                    }
                 }
                 HStack(spacing: 10) {
                     Label(paired ? "\(item.rest)s after each pair" : "\(item.rest)s rest", systemImage: "timer")
@@ -402,7 +452,9 @@ private struct ExerciseEditor: View {
                     Spacer()
                     if item.alts?.isEmpty == false {
                         Button {
-                            if rows.contains(where: \.done) {
+                            if let issue = rejected.keys.first(where: { $0.exercise == item.id }) {
+                                store.warning = "Check set \(issue.index + 1) before swapping. " + issue.guidance
+                            } else if rows.contains(where: \.done) {
                                 store.warning = "Uncheck completed sets before swapping this exercise."
                             } else if rows.contains(where: \.started) {
                                 // The discard decision starts here, before the replacement list.
@@ -424,6 +476,10 @@ private struct ExerciseEditor: View {
         }
     }
 
+    private func invalidField(at index: Int) -> SetField? {
+        rejected.keys.first { $0.exercise == item.id && $0.index == index }
+    }
+
     private func rowView(_ row: SetEntry, _ index: Int, current: Bool) -> some View {
         HStack(spacing: 8) {
             Text("\(index+1)").frame(width: columnWidth)
@@ -431,6 +487,10 @@ private struct ExerciseEditor: View {
             if weighted { entry(index, weight: true) }
             entry(index, weight: false)
             Button {
+                if let issue = invalidField(at: index) {
+                    store.warning = issue.guidance
+                    return
+                }
                 var next = row
                 next.done.toggle()
                 if next.done {
@@ -458,10 +518,12 @@ private struct ExerciseEditor: View {
     }
 
     private func entry(_ index: Int, weight: Bool) -> some View {
-        let id = item.id + "-\(index)-" + (weight ? "weight" : "reps")
+        let input = SetField(exercise: item.id, index: index, weight: weight)
+        let id = input.id
         let placeholder = weight ? item.suggest?.weight.weightText ?? "—" : item.repRange
         let value = Binding<String> {
             guard let rows = store.live?.rows(for: item), rows.indices.contains(index) else { return "" }
+            if let pending = rejected[input] { return pending }
             if weight, field.wrappedValue == id, rawWeight?.id == id, let rawWeight {
                 return rawWeight.value
             }
@@ -469,25 +531,26 @@ private struct ExerciseEditor: View {
         } set: { raw in
             guard let rows = store.live?.rows(for: item), rows.indices.contains(index) else { return }
             var updated = rows[index]
-            let text = raw.replacingOccurrences(of: ",", with: ".")
-            guard text.count < 12, text.isEmpty || (weight ? Double(text)?.isFinite == true : Int(text) != nil) else { return }
+            let accepted = updated.editNumber(raw, weight: weight)
+            if !accepted { rejected[input] = raw }
+            else if rejected[input] != nil { rejected[input] = nil }
             if weight {
                 // Keep the keyboard's separator until editing ends. Reformatting
                 // mid-keystroke can drop the digit immediately after the comma.
                 rawWeight = (id, raw)
-                updated.w = text
-            } else { updated.r = text }
+            }
             store.edit(updated, in: item, at: index)
         }
         return TextField(placeholder, text: value)
             .accessibilityLabel("\(item.displayName) set \(index+1) \(weight ? "weight in pounds" : "reps")")
-            .multilineTextAlignment(.center).keyboardType(weight ? .decimalPad : .numberPad)
+            .multilineTextAlignment(.center).setEntryKeyboard(weight: weight)
             .focused(field, equals: id).frame(maxWidth: .infinity, minHeight: 44)
             .onChange(of: field.wrappedValue) { old, new in
                 if old == id && new != id && rawWeight?.id == id { rawWeight = nil }
             }
             .background(Color.ink, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(field.wrappedValue == id ? Color.lime : .rule))
+            .overlay(RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(rejected[input] != nil ? Color.orange : field.wrappedValue == id ? .lime : .rule))
             .id(id)
     }
 }
@@ -536,6 +599,8 @@ struct SwapSheet: View {
                                 defer { saving = false }
                                 do {
                                     try await store.swap(from: item.key, to: choice.key, reason: reason, reviewed: reviewed)
+                                    dismiss()
+                                } catch let error as LockAPIError where error.status == 409 {
                                     dismiss()
                                 } catch let error as LockAPIError where error.status == 401 {
                                     store.report(error)
@@ -637,6 +702,7 @@ private struct TabletopCue: View {
     @Environment(\.workoutTime) private var time
     let state: WorkoutAttributes.ContentState
     let bpm: Int?
+    let invalid: Set<SetField>
     @EnvironmentObject private var store: TrainingStore
     var body: some View {
         let current = store.workout?.blocks[state.block].items[state.movement]
@@ -659,11 +725,15 @@ private struct TabletopCue: View {
                         clock(interval.phase.rawValue, seconds: interval.seconds)
                     }
                 } else if let rows = store.live?.rows(for: item), let i = rows.firstIndex(where: { !$0.done }) {
-                    let reps = (rows[i].r ?? "").isEmpty ? item.repRange : rows[i].r ?? ""
-                    let weight = (rows[i].w ?? "").isEmpty ? item.suggest?.weight.weightText : rows[i].w
                     Text("Set \(i + 1) of \(rows.count)").kicker()
-                    Text((weight.map { $0 + " lb  ×  " } ?? "") + reps + " reps")
-                        .font(.title.bold().monospacedDigit()).foregroundStyle(Color.lime)
+                    if invalid.contains(where: { $0.exercise == item.id && $0.index == i }) {
+                        Text("Check your entry").font(.title2.bold()).foregroundStyle(.orange)
+                    } else {
+                        let reps = (rows[i].r ?? "").isEmpty ? item.repRange : rows[i].r ?? ""
+                        let weight = (rows[i].w ?? "").isEmpty ? item.suggest?.weight.weightText : rows[i].w
+                        Text((weight.map { $0 + " lb  ×  " } ?? "") + reps + " reps")
+                            .font(.title.bold().monospacedDigit()).foregroundStyle(Color.lime)
+                    }
                 } else { Label("Movement complete", systemImage: "checkmark.circle.fill").font(.title2).foregroundStyle(Color.lime) }
             }
         }
