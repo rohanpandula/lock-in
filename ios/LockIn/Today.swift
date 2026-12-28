@@ -154,13 +154,16 @@ struct TodayScreen: View {
             }
         }
         .onChange(of: phoneStart.map(isCurrentStart) ?? true) { _, current in
-            if !current { cancelChangedStart() }
+            if !current, phoneStart != nil { cancelChangedStart() }
         }
         .alert("Track \(phoneStart?.selection.workout.title ?? "workout") on your \(deviceName)?",
                isPresented: Binding(get: { phoneStart != nil }, set: { if !$0 { phoneStart = nil } }),
                presenting: phoneStart) { request in
             Button("Start \(deviceName) timer") {
                 guard isCurrentStart(request) else { cancelChangedStart(); return }
+                // Starting makes the workout ineligible for Tonal review. Retire the
+                // prompt first so its observer cannot mistake our start for a sync.
+                phoneStart = nil
                 start(request.index)
             }
             Button("Back to plan", role: .cancel) {}
